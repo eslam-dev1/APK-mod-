@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile stored privately under the user's UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID matching the path userId."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the signed-in user."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional email address of the user."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create and update."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "CloudSession": {
+      "title": "CloudSession",
+      "description": "Cloud-synced IDE chat and project workspace session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "localSessionId": {
+          "type": "integer",
+          "description": "Corresponding local Room session ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Session title."
+        },
+        "projectTargetType": {
+          "type": "string",
+          "enum": ["web_app", "native_android"],
+          "description": "Project target runtime type."
+        },
+        "filesCount": {
+          "type": "integer",
+          "description": "Number of source files in this session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create and update."
+        }
+      },
+      "required": ["userId", "localSessionId", "title", "projectTargetType", "filesCount", "createdAt", "updatedAt"]
+    },
+    "CloudMessage": {
+      "title": "CloudMessage",
+      "description": "Cloud-synced message within a workspace session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Message author role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create and update."
+        }
+      },
+      "required": ["userId", "role", "content", "createdAt", "updatedAt"]
+    },
+    "CloudProjectFile": {
+      "title": "CloudProjectFile",
+      "description": "Cloud-synced source file within a workspace session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "path": {
+          "type": "string",
+          "description": "Relative file path in the project workspace."
+        },
+        "content": {
+          "type": "string",
+          "description": "Text contents of the source file."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create and update."
+        }
+      },
+      "required": ["userId", "path", "content", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CloudSession" },
+      "description": "User's cloud-synced IDE sessions."
+    },
+    "/users/{userId}/sessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CloudMessage" },
+      "description": "Messages belonging to a user's cloud-synced session."
+    },
+    "/users/{userId}/sessions/{sessionId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/CloudProjectFile" },
+      "description": "Project source files belonging to a user's cloud-synced session."
+    }
+  }
+}

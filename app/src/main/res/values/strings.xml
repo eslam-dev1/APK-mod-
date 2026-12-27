@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Ai ApkBuild</string>
+    <string name="compose_gen_title">Compose Generator</string>
+    <string name="compose_gen_subtitle">Describe your app idea and generate a complete Jetpack Compose Material 3 source structure.</string>
+    <string name="compose_gen_idea_label">App Idea</string>
+    <string name="compose_gen_idea_placeholder">e.g. A minimalist habit tracker with daily streaks, category chips, a progress ring, and a quick-add sheet…</string>
+    <string name="compose_gen_app_name_label">App Name</string>
+    <string name="compose_gen_package_label">Package Name</string>
+    <string name="compose_gen_architecture_label">Architecture</string>
+    <string name="compose_gen_features_label">Include Modules</string>
+    <string name="compose_gen_presets_label">Try a Starter Idea</string>
+    <string name="compose_gen_button_generate">Generate Compose Code</string>
+    <string name="compose_gen_button_cancel">Cancel</string>
+    <string name="compose_gen_button_apply">Apply to Workspace</string>
+    <string name="compose_gen_button_applied">Applied</string>
+    <string name="compose_gen_button_open_code">Open in Code</string>
+    <string name="compose_gen_button_preview">Live Preview</string>
+    <string name="compose_gen_button_settings">Open Settings</string>
+    <string name="compose_gen_button_retry">Try Again</string>
+    <string name="compose_gen_refine_placeholder">Request a change, e.g. add dark mode or Room…</string>
+    <string name="compose_gen_refine_action">Refine</string>
+    <string name="compose_gen_empty_title">Ready to Scaffold</string>
+    <string name="compose_gen_empty_body">Describe an app above or pick a starter idea to generate Kotlin files, Material 3 theming, Manifest, and Gradle setup.</string>
+</resources>

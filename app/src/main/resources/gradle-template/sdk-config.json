@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "gradleVersion": "8.10.2",
+  "agpVersion": "8.7.3",
+  "kotlinVersion": "2.0.21",
+  "javaVersion": "17",
+  "compileSdk": 35,
+  "targetSdk": 35,
+  "minSdk": 24,
+  "buildToolsVersion": "35.0.0",
+  "cmdlineToolsRevision": "11076708",
+  "requiredSdkPackages": [
+    "platform-tools",
+    "platforms;android-35",
+    "build-tools;35.0.0"
+  ],
+  "embeddedAssets": [
+    "gradlew",
+    "gradlew.bat",
+    "gradle/wrapper/gradle-wrapper.properties",
+    "gradle/wrapper/gradle-wrapper.jar",
+    "gradle/libs.versions.toml",
+    "settings.gradle.kts",
+    "build.gradle.kts",
+    "gradle.properties",
+    "app/build.gradle.kts",
+    "app/proguard-rules.pro"
+  ],
+  "executionNote": "Full Android SDK compiler binaries (aapt2, d8, javac, kotlinc, platforms) exceed APK limits and cannot execute dynamically inside an Android app. Use Termux Local APK Server, GitHub Actions, or Android Studio to compile APKs."
+}

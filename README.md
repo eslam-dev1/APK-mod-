@@ -1,11 +1,32 @@
-<div align="center">
+# Ai ApkBuild
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Android Studio / Jetpack Compose mobile IDE with AI workspace editing, live HTML/React/Compose preview, local GGUF/LiteRT-LM inference, ZIP/GitHub project import, and on-device / Gradle APK generation.
 
-  <h1>Built with AI Studio</h2>
+## Building on GitHub Actions
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+This repository includes `.github/workflows/android-ci.yml`, which automatically runs on pushes and pull requests to `main` or `master` (and via manual **Run workflow** dispatch):
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+1. Sets up **JDK 21** (Temurin), the Android SDK, and **Gradle 9.3.1**.
+2. Restores `debug.keystore` from `debug.keystore.base64` (kept out of `.gitignore` binaries).
+3. Runs `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug`.
+4. Uploads `app-debug-apk` and `unit-test-results` as workflow artifacts.
 
-</div>
+### Optional GitHub Repository Secrets
+
+Add these in **Settings -> Secrets and variables -> Actions** if you want baked API defaults or signed release APKs from CI:
+
+- `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` (injected into `.env` at build time via Secrets Gradle Plugin; `.env` is never committed)
+- `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD` (enables the signed `:app:assembleRelease` APK build and `app-release-apk` artifact upload; release key alias is `upload`)
+
+## Building Locally
+
+```bash
+# Restore the debug signing keystore on a fresh clone
+base64 -d debug.keystore.base64 > debug.keystore
+
+# Run all unit tests
+./gradlew :app:testDebugUnitTest
+
+# Build the debug APK
+./gradlew :app:assembleDebug
+```

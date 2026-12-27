@@ -1,0 +1,506 @@
+package com.example.apkgod.data
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
+
+/**
+ * Bundles AI Studio / Vite React + TypeScript + JSX + Tailwind workspaces so they can
+ * transpile and execute live inside the embedded Android WebView using an import map and
+ * `@babel/standalone` without requiring a cloud Node/Vite container.
+ */
+object ReactTsxPreviewBundler {
+
+    private val ENTRY_CANDIDATES = listOf(
+        "src/main.tsx",
+        "src/main.jsx",
+        "src/main.ts",
+        "src/main.js",
+        "src/index.tsx",
+        "src/index.jsx",
+        "index.tsx",
+        "index.jsx",
+        "src/App.tsx",
+        "src/App.jsx",
+        "App.tsx",
+        "App.jsx"
+    )
+
+    private val LOCAL_SCRIPT_SRC_REGEX =
+        "<script\\b[^>]*\\bsrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))[^>]*>[\\s\\S]*?</script\\s*>"
+            .toRegex(RegexOption.IGNORE_CASE)
+    private val IMPORTMAP_SCRIPT_REGEX =
+        "<script\\b[^>]*\\btype\\s*=\\s*(?:\"importmap\"|'importmap'|importmap)[^>]*>([\\s\\S]*?)</script\\s*>"
+            .toRegex(RegexOption.IGNORE_CASE)
+    private val HEAD_CLOSE_REGEX = "</head\\s*>".toRegex(RegexOption.IGNORE_CASE)
+    private val BODY_OPEN_REGEX = "<body\\b[^>]*>".toRegex(RegexOption.IGNORE_CASE)
+    private val ROOT_ID_REGEX = """\bid\s*=\s*["']root["']""".toRegex(RegexOption.IGNORE_CASE)
+    private val TAILWIND_TAG_REGEX = """cdn\.tailwindcss\.com|tailwindcss""".toRegex(RegexOption.IGNORE_CASE)
+
+    fun requiresTsxTranspilation(files: Map<String, String>): Boolean {
+        if (files.isEmpty()) return false
+        val hasTsxOrJsx = files.keys.any { raw ->
+            val lower = raw.lowercase(Locale.US)
+            (lower.endsWith(".tsx") || lower.endsWith(".jsx") ||
+                (lower.endsWith(".ts") && !lower.endsWith(".d.ts")))
+        }
+        if (hasTsxOrJsx) return true
+
+        val indexHtml = files.entries.firstOrNull {
+            it.key.trimStart('/').equals("index.html", ignoreCase = true)
+        }?.value.orEmpty()
+        return indexHtml.contains(".tsx", ignoreCase = true) ||
+            indexHtml.contains(".jsx", ignoreCase = true) ||
+            indexHtml.contains(".ts\"", ignoreCase = true)
+    }
+
+    fun detectEntryModule(
+        normalizedFiles: Map<String, String>,
+        rawHtml: String
+    ): String? {
+        LOCAL_SCRIPT_SRC_REGEX.findAll(rawHtml).forEach { match ->
+            val src = (match.groupValues[1].ifEmpty { match.groupValues[2] }.ifEmpty { match.groupValues[3] }).trim()
+            if (src.isNotBlank() && !LivePreviewBundler.isExternalOrSpecialUrl(src)) {
+                val cleaned = LivePreviewBundler.normalizePath(src.removePrefix("/"))
+                if (cleaned != null && !cleaned.contains("@vite/")) {
+                    val matched = normalizedFiles.keys.firstOrNull { it.equals(cleaned, ignoreCase = true) }
+                    if (matched != null && isScriptModulePath(matched)) {
+                        return matched
+                    }
+                }
+            }
+        }
+
+        for (candidate in ENTRY_CANDIDATES) {
+            normalizedFiles.keys.firstOrNull { it.equals(candidate, ignoreCase = true) }?.let { return it }
+        }
+
+        return normalizedFiles.keys.firstOrNull { path ->
+            val lower = path.lowercase(Locale.US)
+            (lower.endsWith(".tsx") || lower.endsWith(".jsx")) && !lower.endsWith(".d.ts")
+        } ?: normalizedFiles.keys.firstOrNull { path ->
+            val lower = path.lowercase(Locale.US)
+            lower.endsWith(".ts") && !lower.endsWith(".d.ts") && !lower.endsWith("vite.config.ts")
+        }
+    }
+
+    fun bundleReactProject(
+        normalizedFiles: Map<String, String>,
+        rawHtml: String
+    ): String {
+        val entryPath = detectEntryModule(normalizedFiles, rawHtml) ?: return rawHtml
+        val packageJson = normalizedFiles.entries.firstOrNull {
+            it.key.equals("package.json", ignoreCase = true)
+        }?.value
+        val existingImports = extractExistingImportMap(rawHtml)
+
+        // Strip any pre-existing importmap scripts (they are merged below into a single <head>
+        // importmap so Chromium/WebView never rejects duplicate import maps) and strip local
+        // TypeScript/JSX module script tags that browsers cannot fetch/execute raw.
+        var html = LivePreviewBundler.replaceWithLiteral(rawHtml, IMPORTMAP_SCRIPT_REGEX) { "" }
+        html = LivePreviewBundler.replaceWithLiteral(html, LOCAL_SCRIPT_SRC_REGEX) { match ->
+            val src = (match.groupValues[1].ifEmpty { match.groupValues[2] }.ifEmpty { match.groupValues[3] }).trim()
+            val clean = src.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+            val isLocalTsModule = !LivePreviewBundler.isExternalOrSpecialUrl(src) && (
+                clean.endsWith(".tsx") || clean.endsWith(".jsx") || clean.endsWith(".ts") ||
+                    clean.contains("@vite/") || clean.endsWith("/main.js") || clean.endsWith("main.js")
+                )
+            if (isLocalTsModule) "" else match.value
+        }
+
+        if (!ROOT_ID_REGEX.containsMatchIn(html)) {
+            html = injectRootMountContainer(html)
+        }
+
+        val importMapJson = buildImportMapJson(packageJson, existingImports)
+            .replace("</", "<\\/")
+        val importMapTag = "<script type=\"importmap\">\n$importMapJson\n</script>"
+        html = LivePreviewBundler.insertBeforeTagLiteral(
+            html = html,
+            tagRegex = HEAD_CLOSE_REGEX,
+            snippet = importMapTag,
+            appendIfMissing = false
+        )
+
+        val usesTailwind = TAILWIND_TAG_REGEX.containsMatchIn(html) ||
+            normalizedFiles.values.any {
+                it.contains("@tailwind", ignoreCase = true) ||
+                    it.contains("@import \"tailwindcss", ignoreCase = true) ||
+                    it.contains("className=") ||
+                    it.contains("className:")
+            }
+
+        if (usesTailwind && !html.contains("cdn.tailwindcss.com", ignoreCase = true)) {
+            html = LivePreviewBundler.insertBeforeTagLiteral(
+                html = html,
+                tagRegex = HEAD_CLOSE_REGEX,
+                snippet = "<script src=\"https://cdn.tailwindcss.com\"></script>",
+                appendIfMissing = false
+            )
+        }
+
+        val vfsPayload = buildVfsJsonPayload(normalizedFiles)
+
+        val runtimeBootstrap = buildString {
+            appendLine("<script id=\"__apkgod_vfs_bundle\" type=\"application/json\">$vfsPayload</script>")
+            appendLine(buildRuntimeLoaderScript(entryPath))
+        }
+
+        return LivePreviewBundler.insertBeforeTagLiteral(
+            html = html,
+            tagRegex = "</body\\s*>".toRegex(RegexOption.IGNORE_CASE),
+            snippet = runtimeBootstrap,
+            appendIfMissing = true
+        )
+    }
+
+    internal fun extractExistingImportMap(rawHtml: String): LinkedHashMap<String, String> {
+        val merged = linkedMapOf<String, String>()
+        IMPORTMAP_SCRIPT_REGEX.findAll(rawHtml).forEach { match ->
+            val body = match.groupValues[1].trim()
+            if (body.isNotEmpty()) {
+                runCatching {
+                    val root = AppJson.parseToJsonElement(body) as? JsonObject ?: return@runCatching
+                    val importsObj = root["imports"] as? JsonObject ?: return@runCatching
+                    importsObj.forEach { (key, valueEl) ->
+                        val url = runCatching { valueEl.jsonPrimitive.content }.getOrDefault("").trim()
+                        if (key.isNotBlank() && url.isNotBlank()) {
+                            merged[key] = url
+                        }
+                    }
+                }
+            }
+        }
+        return merged
+    }
+
+    internal fun buildImportMapJson(
+        packageJsonText: String?,
+        existingImports: Map<String, String> = emptyMap()
+    ): String {
+        val deps = linkedMapOf<String, String>()
+        if (!packageJsonText.isNullOrBlank()) {
+            runCatching {
+                val root = AppJson.parseToJsonElement(packageJsonText) as? JsonObject ?: return@runCatching
+                val depsObj = root["dependencies"] as? JsonObject
+                depsObj?.forEach { (name, verEl) ->
+                    val rawVer = runCatching { verEl.jsonPrimitive.content }.getOrDefault("").trim()
+                    val cleanVer = cleanNpmVersion(rawVer)
+                    if (name.isNotBlank()) {
+                        deps[name] = cleanVer
+                    }
+                }
+            }
+        }
+
+        val inferredReactFromImportMap = existingImports["react"]?.let { url ->
+            Regex("""esm\.sh/react@([^/?&#]+)""").find(url)?.groupValues?.getOrNull(1)?.let(::cleanNpmVersion)
+        }.orEmpty()
+        val reactVer = deps["react"]?.ifBlank { inferredReactFromImportMap }?.ifBlank { "18.3.1" }
+            ?: inferredReactFromImportMap.ifBlank { "18.3.1" }
+        val reactDomVer = deps["react-dom"]?.ifBlank { reactVer } ?: reactVer
+
+        val imports = linkedMapOf<String, String>()
+        existingImports.forEach { (pkg, url) ->
+            if (pkg.isNotBlank() && url.isNotBlank()) {
+                imports[pkg] = url
+            }
+        }
+
+        if ("react" !in imports) {
+            imports["react"] = "https://esm.sh/react@$reactVer"
+        }
+        if ("react/jsx-runtime" !in imports && "react/" !in imports) {
+            imports["react/jsx-runtime"] = "https://esm.sh/react@$reactVer/jsx-runtime"
+        }
+        if ("react/jsx-dev-runtime" !in imports && "react/" !in imports) {
+            imports["react/jsx-dev-runtime"] = "https://esm.sh/react@$reactVer/jsx-dev-runtime"
+        }
+        if ("react-dom" !in imports) {
+            imports["react-dom"] = "https://esm.sh/react-dom@$reactDomVer"
+        }
+        if ("react-dom/client" !in imports && "react-dom/" !in imports) {
+            imports["react-dom/client"] = "https://esm.sh/react-dom@$reactDomVer/client"
+        }
+
+        deps.forEach { (pkg, ver) ->
+            if (pkg !in imports && !pkg.startsWith("@types/") && pkg != "typescript" && pkg != "vite") {
+                val versionSuffix = if (ver.isNotBlank()) "@$ver" else ""
+                val depsParam = if (pkg == "lucide-react" || pkg.contains("react")) "?deps=react@$reactVer" else ""
+                val baseUrl = "https://esm.sh/$pkg$versionSuffix$depsParam"
+                imports[pkg] = baseUrl
+                if ("$pkg/" !in imports) {
+                    imports["$pkg/"] = "https://esm.sh/$pkg$versionSuffix/"
+                }
+            }
+        }
+
+        if ("lucide-react" !in imports) {
+            imports["lucide-react"] = "https://esm.sh/lucide-react@0.454.0?deps=react@$reactVer"
+        }
+
+        val entriesJson = imports.entries.joinToString(",\n    ") { (k, v) ->
+            "\"${escapeJsonString(k)}\": \"${escapeJsonString(v)}\""
+        }
+        return "{\n  \"imports\": {\n    $entriesJson\n  }\n}"
+    }
+
+    internal fun buildVfsJsonPayload(normalizedFiles: Map<String, String>): String {
+        val bundledEntries = normalizedFiles.entries.filter { (path, _) ->
+            val lower = path.lowercase(Locale.US)
+            !lower.endsWith(".d.ts") && (
+                lower.endsWith(".ts") ||
+                    lower.endsWith(".tsx") ||
+                    lower.endsWith(".jsx") ||
+                    lower.endsWith(".js") ||
+                    lower.endsWith(".mjs") ||
+                    lower.endsWith(".css") ||
+                    lower.endsWith(".json")
+                )
+        }
+        val entriesJson = bundledEntries.joinToString(",") { (path, content) ->
+            "\"${escapeJsonString(path)}\":\"${escapeJsonString(content)}\""
+        }
+        return "{$entriesJson}".replace("</", "<\\/")
+    }
+
+    private fun buildRuntimeLoaderScript(entryPath: String): String {
+        val safeEntry = escapeJsonString(entryPath)
+        return """
+            <script>
+            (function() {
+              var ENTRY = "$safeEntry";
+              function showOverlay(title, detail) {
+                console.error("[ReactPreview] " + title + ": " + detail);
+                var host = document.getElementById("root") || document.body || document.documentElement;
+                if (!host) return;
+                var box = document.createElement("div");
+                box.style.cssText = "margin:16px;padding:16px;border-radius:12px;background:#1e1b4b;color:#e0e7ff;border:1px solid #6366f1;font-family:monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;";
+                box.textContent = title + "\n\n" + detail;
+                host.innerHTML = "";
+                host.appendChild(box);
+              }
+              function loadScript(src) {
+                return new Promise(function(resolve, reject) {
+                  var s = document.createElement("script");
+                  s.src = src;
+                  s.async = true;
+                  s.onload = resolve;
+                  s.onerror = function() { reject(new Error("Failed to load " + src)); };
+                  document.head.appendChild(s);
+                });
+              }
+              function ensureBabel() {
+                if (window.Babel) return Promise.resolve(window.Babel);
+                return loadScript("https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.4/babel.min.js")
+                  .catch(function() {
+                    return loadScript("https://unpkg.com/@babel/standalone@7.26.4/babel.min.js");
+                  })
+                  .then(function() {
+                    if (!window.Babel) throw new Error("Babel standalone unavailable");
+                    return window.Babel;
+                  });
+              }
+              function cleanPath(p) {
+                var parts = (p || "").replace(/\\/g, "/").split("/");
+                var out = [];
+                for (var i = 0; i < parts.length; i++) {
+                  var seg = parts[i];
+                  if (!seg || seg === ".") continue;
+                  if (seg === "..") { if (out.length) out.pop(); }
+                  else out.push(seg);
+                }
+                return out.join("/");
+              }
+              function resolveVfs(vfs, fromPath, spec) {
+                if (!spec) return null;
+                var candidates = [];
+                if (spec.startsWith("@/")) {
+                  var trimmed = spec.slice(2);
+                  candidates.push(cleanPath("src/" + trimmed));
+                  candidates.push(cleanPath(trimmed));
+                } else if (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) {
+                  var baseDir = spec.startsWith("/") ? "" : (fromPath.indexOf("/") >= 0 ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "");
+                  candidates.push(cleanPath((baseDir ? baseDir + "/" : "") + spec));
+                } else {
+                  return null;
+                }
+                var exts = ["", ".tsx", ".ts", ".jsx", ".js", ".mjs", "/index.tsx", "/index.ts", "/index.jsx", "/index.js", ".css", ".json"];
+                for (var c = 0; c < candidates.length; c++) {
+                  var candidate = candidates[c];
+                  if (!candidate) continue;
+                  for (var i = 0; i < exts.length; i++) {
+                    var k = candidate + exts[i];
+                    if (Object.prototype.hasOwnProperty.call(vfs, k)) return k;
+                  }
+                }
+                return null;
+              }
+              function stripTailwindAtRules(css) {
+                return css
+                  .replace(/@tailwind\s+[^;]+;/g, "")
+                  .replace(/@import\s+["']tailwindcss[^"']*["']\s*;/g, "");
+              }
+              async function boot() {
+                try {
+                  var rawEl = document.getElementById("__apkgod_vfs_bundle");
+                  var vfs = rawEl ? JSON.parse(rawEl.textContent || "{}") : {};
+                  Object.keys(vfs).forEach(function(k) {
+                    if (k.toLowerCase().endsWith(".css")) {
+                      var styleEl = document.createElement("style");
+                      styleEl.setAttribute("data-vfs-css", k);
+                      styleEl.textContent = stripTailwindAtRules(vfs[k] || "");
+                      document.head.appendChild(styleEl);
+                    }
+                  });
+                  var Babel = await ensureBabel();
+                  var compiling = new Set();
+                  var blobCache = {};
+                  function compileModule(path) {
+                    if (blobCache[path]) return blobCache[path];
+                    if (compiling.has(path)) return "";
+                    compiling.add(path);
+                    var lower = path.toLowerCase();
+                    if (lower.endsWith(".css")) {
+                      var cssUrl = URL.createObjectURL(new Blob(["export default {};"], { type: "text/javascript" }));
+                      blobCache[path] = cssUrl;
+                      return cssUrl;
+                    }
+                    if (lower.endsWith(".json")) {
+                      var jsonUrl = URL.createObjectURL(new Blob(["export default " + (vfs[path] || "{}") + ";"], { type: "text/javascript" }));
+                      blobCache[path] = jsonUrl;
+                      return jsonUrl;
+                    }
+                    var source = vfs[path] || "";
+                    var rewritePlugin = function() {
+                      function rewriteNode(node) {
+                        if (!node || !node.value) return;
+                        var resolved = resolveVfs(vfs, path, node.value);
+                        if (resolved) {
+                          var targetBlob = compileModule(resolved);
+                          if (targetBlob) node.value = targetBlob;
+                        }
+                      }
+                      return {
+                        visitor: {
+                          ImportDeclaration: function(p) { rewriteNode(p.node.source); },
+                          ExportNamedDeclaration: function(p) { rewriteNode(p.node.source); },
+                          ExportAllDeclaration: function(p) { rewriteNode(p.node.source); },
+                          CallExpression: function(p) {
+                            if (p.node.callee && p.node.callee.type === "Import" && p.node.arguments && p.node.arguments[0] && p.node.arguments[0].type === "StringLiteral") {
+                              rewriteNode(p.node.arguments[0]);
+                            }
+                          }
+                        }
+                      };
+                    };
+                    var out = Babel.transform(source, {
+                      filename: path,
+                      presets: [
+                        ["react", { runtime: "automatic" }],
+                        ["typescript", { allExtensions: true, isTSX: true }]
+                      ],
+                      plugins: [rewritePlugin]
+                    });
+                    var blobUrl = URL.createObjectURL(new Blob([out.code || ""], { type: "text/javascript" }));
+                    blobCache[path] = blobUrl;
+                    compiling.delete(path);
+                    return blobUrl;
+                  }
+                  var entryBlob = compileModule(ENTRY);
+                  var mod = await import(entryBlob);
+                  var rootEl = document.getElementById("root");
+                  if (mod && typeof mod.default === "function" && rootEl && rootEl.childElementCount === 0) {
+                    var React = (await import("react")).default;
+                    var ReactDOMClient = await import("react-dom/client");
+                    ReactDOMClient.createRoot(rootEl).render(React.createElement(mod.default));
+                  }
+                } catch (err) {
+                  showOverlay("Live TSX Preview Error", (err && err.stack) ? err.stack : String(err));
+                }
+              }
+              if (document.readyState === "loading") {
+                document.addEventListener("DOMContentLoaded", boot);
+              } else {
+                boot();
+              }
+            })();
+            </script>
+        """.trimIndent()
+    }
+
+    private fun injectRootMountContainer(html: String): String {
+        val bodyMatch = BODY_OPEN_REGEX.find(html)
+        return if (bodyMatch != null) {
+            buildString(html.length + 32) {
+                append(html, 0, bodyMatch.range.last + 1)
+                append("\n<div id=\"root\"></div>")
+                append(html, bodyMatch.range.last + 1, html.length)
+            }
+        } else {
+            LivePreviewBundler.insertBeforeTagLiteral(
+                html = html,
+                tagRegex = "</body\\s*>".toRegex(RegexOption.IGNORE_CASE),
+                snippet = "<div id=\"root\"></div>",
+                appendIfMissing = true
+            )
+        }
+    }
+
+    private fun isScriptModulePath(path: String): Boolean {
+        val lower = path.lowercase(Locale.US)
+        return lower.endsWith(".tsx") ||
+            lower.endsWith(".ts") ||
+            lower.endsWith(".jsx") ||
+            lower.endsWith(".js") ||
+            lower.endsWith(".mjs")
+    }
+
+    private fun cleanNpmVersion(raw: String): String {
+        val candidate = raw.trim()
+            .removePrefix("workspace:")
+            .removePrefix("npm:")
+            .trim()
+        if (candidate.isEmpty() || candidate == "*" || candidate.equals("latest", ignoreCase = true)) {
+            return ""
+        }
+        val firstToken = candidate
+            .split("||")
+            .firstOrNull()
+            ?.trim()
+            ?.split(Regex("\\s+"))
+            ?.firstOrNull()
+            .orEmpty()
+            .trimStart('^', '~', '>', '<', '=', 'v', 'V')
+        return if (firstToken.isEmpty() || firstToken == "*" || firstToken.equals("latest", ignoreCase = true)) {
+            ""
+        } else {
+            firstToken
+        }
+    }
+
+    private fun escapeJsonString(raw: String): String {
+        val sb = StringBuilder(raw.length + 16)
+        for (ch in raw) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '<' -> sb.append("\\u003C")
+                '>' -> sb.append("\\u003E")
+                else -> {
+                    if (ch.code < 0x20) {
+                        sb.append(String.format(Locale.US, "\\u%04x", ch.code))
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
+}
