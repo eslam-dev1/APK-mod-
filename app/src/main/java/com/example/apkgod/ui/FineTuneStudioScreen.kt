@@ -523,6 +523,7 @@ private fun LossCurveChart(
     lossHistory: List<Float>,
     lineColor: Color
 ) {
+    if (lossHistory.isEmpty()) return
     val minLoss = lossHistory.minOrNull() ?: 0f
     val maxLoss = lossHistory.maxOrNull() ?: 1f
     val finalLoss = lossHistory.lastOrNull() ?: 0f

@@ -107,6 +107,7 @@ import com.example.apkgod.data.LocalModelCatalog
 import com.example.apkgod.data.LocalModelCategory
 import com.example.apkgod.data.LocalModelFormat
 import com.example.apkgod.data.LocalModelInfo
+import com.example.apkgod.data.LocalAiConstants
 import com.example.apkgod.data.LocalRuntimeConfig
 import com.example.apkgod.data.LocalStorageStatus
 import com.example.apkgod.data.MemoryStatus
@@ -2129,7 +2130,7 @@ private fun RuntimeConfigCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(1024, 2048, 4096, 8192).forEach { ctx ->
+                LocalAiConstants.CONTEXT_SIZE_OPTIONS.forEach { ctx ->
                     FilterChip(
                         selected = config.contextSize == ctx,
                         onClick = { onUpdateConfig(config.copy(contextSize = ctx)) },
@@ -2138,9 +2139,18 @@ private fun RuntimeConfigCard(
                             selectedContainerColor = accentPalette.primary.copy(alpha = 0.2f),
                             selectedLabelColor = accentPalette.primary
                         ),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("local_context_chip_$ctx")
                     )
                 }
+            }
+            if (config.contextSize >= 16384) {
+                Text(
+                    text = "High context (${config.contextSize} tokens) lets the model handle large files but uses significantly more RAM.",
+                    fontSize = 11.sp,
+                    color = Color(0xFFF59E0B)
+                )
             }
 
             // CPU Threads slider

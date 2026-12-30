@@ -817,7 +817,7 @@ object ApkBuilder {
     }
 
     private fun generateGradleProperties(): String = """
-        org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+        org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -XX:+UseStringDeduplication -Dfile.encoding=UTF-8
         org.gradle.parallel=true
         org.gradle.caching=true
         org.gradle.configuration-cache=true

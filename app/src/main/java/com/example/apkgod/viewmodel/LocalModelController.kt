@@ -87,15 +87,15 @@ class LocalModelController(
         LocalLlamaManager.bindContext(application)
         LocalLlamaManager.refreshTelemetrySnapshot(application)
         scope.launch(Dispatchers.IO) {
-            LocalLlamaManager.getDeviceCapabilityProfile(application)
-            FineTuneEngine.refreshAdapters(application)
+            runCatching { LocalLlamaManager.getDeviceCapabilityProfile(application) }
+            runCatching { FineTuneEngine.refreshAdapters(application) }
         }
         scope.launch {
             LocalLlamaManager.downloadEvents.collect { event ->
                 when (event) {
                     is ModelDownloadEvent.Completed -> {
                         if (event.fromBackgroundService) {
-                            settingsRepository.saveSelectedLocalModelPath(event.file.absolutePath)
+                            runCatching { settingsRepository.saveSelectedLocalModelPath(event.file.absolutePath) }
                             emitSnackbar("Downloaded ${event.file.name}")
                             refreshLocalModels()
                             refreshMemoryStatus()
@@ -117,9 +117,11 @@ class LocalModelController(
 
     fun refreshLocalModels() {
         scope.launch(Dispatchers.IO) {
-            _localModels.value = LocalLlamaManager.listModels(application)
-            _localStorageStatus.value = LocalLlamaManager.getStorageStatus(application)
-            LocalLlamaManager.getDeviceCapabilityProfile(application)
+            runCatching {
+                _localModels.value = LocalLlamaManager.listModels(application)
+                _localStorageStatus.value = LocalLlamaManager.getStorageStatus(application)
+                LocalLlamaManager.getDeviceCapabilityProfile(application)
+            }
         }
     }
 
@@ -187,7 +189,12 @@ class LocalModelController(
                 val formatLabel = LocalLlamaManager.loadedModelFormat.value?.label ?: "Local"
                 emitSnackbar("$formatLabel model loaded")
                 val fileName = File(path).name
-                val updated = getCurrentSettings().copy(localModelPath = path, modelName = fileName)
+                val current = getCurrentSettings()
+                val updated = if (current.selectedProvider == com.example.apkgod.data.ProviderType.LOCAL) {
+                    current.copy(localModelPath = path, modelName = fileName)
+                } else {
+                    current.copy(localModelPath = path)
+                }
                 settingsRepository.saveSettings(updated)
                 onSettingsUpdated(updated)
                 refreshLocalModels()

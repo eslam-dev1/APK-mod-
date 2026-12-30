@@ -13,6 +13,21 @@ enum class ImportedProjectSource(val label: String) {
     UNKNOWN("Archive")
 }
 
+data class ExtractionProgressEvent(
+    val currentEntry: String,
+    val importedCount: Int,
+    val skippedBinaryCount: Int,
+    val skippedBuildArtifactCount: Int,
+    val skippedOversizedCount: Int,
+    val totalDecodedBytes: Long,
+    val maxTotalBytes: Long,
+    val logMessage: String? = null,
+    val isWarning: Boolean = false
+) {
+    val totalSkippedCount: Int
+        get() = skippedBinaryCount + skippedBuildArtifactCount + skippedOversizedCount
+}
+
 data class ImportedProjectReport(
     val projectName: String,
     val source: ImportedProjectSource,
@@ -38,8 +53,10 @@ data class ImportedProjectReport(
 object ProjectZipImporter {
 
     private const val MAX_FILE_BYTES = 512 * 1024
-    private const val MAX_TOTAL_BYTES = 25 * 1024 * 1024
-    private const val MAX_IMPORTED_FILES = 500
+    private const val MAX_TOTAL_BYTES = 16 * 1024 * 1024
+    private const val MAX_TOTAL_BYTES_LOW_RAM = 8 * 1024 * 1024
+    private const val MAX_IMPORTED_FILES = 350
+    private const val MAX_IMPORTED_FILES_LOW_RAM = 180
 
     private val IGNORED_PATH_SEGMENTS = listOf(
         ".git/",
@@ -76,48 +93,112 @@ object ProjectZipImporter {
     fun importZipStream(
         inputStream: InputStream,
         fileNameHint: String? = null,
-        fromGitHub: Boolean = false
+        fromGitHub: Boolean = false,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((ExtractionProgressEvent) -> Unit)? = null
     ): ImportedProjectReport {
+        val lowRam = DeviceMemoryProfile.isLowRamDevice
+        val maxTotalBytes = if (lowRam) MAX_TOTAL_BYTES_LOW_RAM else MAX_TOTAL_BYTES
+        val maxImportedFiles = if (lowRam) MAX_IMPORTED_FILES_LOW_RAM else MAX_IMPORTED_FILES
+
         val rawTextEntries = linkedMapOf<String, String>()
         var skippedBinary = 0
         var skippedArtifacts = 0
         var skippedOversized = 0
         var totalDecodedBytes = 0L
 
+        val buffer = ByteArray(8192)
+        val scratchOut = java.io.ByteArrayOutputStream(8192)
+        var stoppedForMemory = false
+
         ZipInputStream(inputStream.buffered()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
+            var entry = runCatching { zis.nextEntry }.getOrNull()
+            while (entry != null && !stoppedForMemory) {
+                if (isCancelled()) {
+                    throw java.util.concurrent.CancellationException("Extraction cancelled by user.")
+                }
                 if (!entry.isDirectory) {
                     val sanitized = WorkspaceArchiveEngine.sanitizeArchivePath(entry.name)
                     if (sanitized.isNotBlank()) {
                         val lower = sanitized.lowercase(Locale.US)
+                        val declaredSize = entry.size
+                        var entryLog: String? = null
+                        var entryWarn = false
                         when {
                             isIgnoredArtifactPath(lower) -> {
                                 skippedArtifacts++
+                                if (skippedArtifacts <= 5 || skippedArtifacts % 50 == 0) {
+                                    entryLog = "Skipped build artifact: $sanitized"
+                                }
                             }
                             isBinaryExtension(lower) -> {
                                 skippedBinary++
+                                if (skippedBinary <= 5 || skippedBinary % 25 == 0) {
+                                    entryLog = "Skipped binary asset: $sanitized"
+                                }
                             }
-                            rawTextEntries.size >= MAX_IMPORTED_FILES -> {
+                            rawTextEntries.size >= maxImportedFiles ||
+                                totalDecodedBytes >= maxTotalBytes ||
+                                (declaredSize > MAX_FILE_BYTES) ||
+                                (declaredSize > 0L && totalDecodedBytes + declaredSize > maxTotalBytes) -> {
                                 skippedOversized++
+                                entryWarn = skippedOversized <= 10
+                                if (skippedOversized <= 10 || skippedOversized % 25 == 0) {
+                                    entryLog = "Skipped oversized/excess file: $sanitized"
+                                }
                             }
                             else -> {
-                                val bytes = readBoundedBytes(zis, MAX_FILE_BYTES + 1)
-                                if (bytes.size > MAX_FILE_BYTES || totalDecodedBytes + bytes.size > MAX_TOTAL_BYTES) {
+                                try {
+                                    val bytes = readBoundedBytes(zis, MAX_FILE_BYTES + 1, buffer, scratchOut)
+                                    if (bytes.size > MAX_FILE_BYTES || totalDecodedBytes + bytes.size > maxTotalBytes) {
+                                        skippedOversized++
+                                        entryWarn = true
+                                        entryLog = "Skipped oversized file: $sanitized"
+                                    } else if (looksBinaryPayload(bytes)) {
+                                        skippedBinary++
+                                        entryLog = "Skipped binary payload: $sanitized"
+                                    } else {
+                                        rawTextEntries[sanitized] = bytes.toString(Charsets.UTF_8)
+                                        totalDecodedBytes += bytes.size
+                                        entryLog = "Extracted $sanitized (${bytes.size / 1024} KB)"
+                                    }
+                                } catch (_: OutOfMemoryError) {
+                                    scratchOut.reset()
                                     skippedOversized++
-                                } else if (looksBinaryPayload(bytes)) {
-                                    skippedBinary++
-                                } else {
-                                    rawTextEntries[sanitized] = bytes.toString(Charsets.UTF_8)
-                                    totalDecodedBytes += bytes.size
+                                    stoppedForMemory = true
+                                    entryWarn = true
+                                    entryLog = "Stopped extracting early to preserve memory."
+                                } catch (_: Exception) {
+                                    skippedOversized++
+                                    entryWarn = true
+                                    entryLog = "Skipped unreadable entry: $sanitized"
                                 }
                             }
                         }
+                        onProgress?.invoke(
+                            ExtractionProgressEvent(
+                                currentEntry = sanitized,
+                                importedCount = rawTextEntries.size,
+                                skippedBinaryCount = skippedBinary,
+                                skippedBuildArtifactCount = skippedArtifacts,
+                                skippedOversizedCount = skippedOversized,
+                                totalDecodedBytes = totalDecodedBytes,
+                                maxTotalBytes = maxTotalBytes.toLong(),
+                                logMessage = entryLog,
+                                isWarning = entryWarn
+                            )
+                        )
                     }
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
+                runCatching { zis.closeEntry() }
+                if (!stoppedForMemory) {
+                    entry = runCatching { zis.nextEntry }.getOrNull()
+                }
             }
+        }
+
+        if (isCancelled()) {
+            throw java.util.concurrent.CancellationException("Extraction cancelled by user.")
         }
 
         val (files, strippedRoot) = stripCommonRootFolder(rawTextEntries)
@@ -343,9 +424,13 @@ object ProjectZipImporter {
         return false
     }
 
-    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
-        val buffer = ByteArray(8192)
-        val out = java.io.ByteArrayOutputStream()
+    private fun readBoundedBytes(
+        input: InputStream,
+        maxBytes: Int,
+        buffer: ByteArray,
+        out: java.io.ByteArrayOutputStream
+    ): ByteArray {
+        out.reset()
         var total = 0
         while (total < maxBytes) {
             val remaining = maxBytes - total

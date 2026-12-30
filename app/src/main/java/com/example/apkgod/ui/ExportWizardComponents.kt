@@ -170,7 +170,8 @@ fun ExportCustomizationSection(
                     ) {
                         ICON_BG_PRESETS.forEach { (hex, label) ->
                             val isSelected = selectedIconBgHex.equals(hex, ignoreCase = true)
-                            val parsedColor = Color(android.graphics.Color.parseColor(hex))
+                            val parsedColor = runCatching { Color(android.graphics.Color.parseColor(hex)) }
+                                .getOrDefault(MaterialTheme.colorScheme.primary)
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier

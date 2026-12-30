@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -91,7 +92,55 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+import androidx.compose.ui.graphics.vector.ImageVector
+
+internal data class PromptTemplatePreset(
+    val id: String,
+    val title: String,
+    val prompt: String,
+    val icon: ImageVector
+)
+
+internal val PROMPT_TEMPLATES: List<PromptTemplatePreset> = listOf(
+    PromptTemplatePreset(
+        id = "explain_code",
+        title = "Explain code",
+        prompt = "Please explain the current code implementation, structure, and architecture of this project in detail.",
+        icon = Icons.Default.Code
+    ),
+    PromptTemplatePreset(
+        id = "find_bugs",
+        title = "Find bugs",
+        prompt = "Review the current project files carefully to identify any potential bugs, edge cases, nullability issues, or syntax errors.",
+        icon = Icons.Default.Warning
+    ),
+    PromptTemplatePreset(
+        id = "refactor",
+        title = "Refactor",
+        prompt = "Suggest and apply clean-code refactoring improvements, performance optimizations, and better structuring to the current codebase.",
+        icon = Icons.Default.Build
+    ),
+    PromptTemplatePreset(
+        id = "m3_polish",
+        title = "Material 3 polish",
+        prompt = "Use clean Material 3 styling, consistent 8dp spacing, accessible 48dp touch targets, and adaptive responsive layouts.",
+        icon = Icons.Default.Palette
+    ),
+    PromptTemplatePreset(
+        id = "error_handling",
+        title = "Error handling",
+        prompt = "Include thorough error handling, null-safety checks, loading and empty states, and graceful recovery across all actions.",
+        icon = Icons.Default.VerifiedUser
+    ),
+    PromptTemplatePreset(
+        id = "clean_arch",
+        title = "Clean architecture",
+        prompt = "Keep files modular and concise, separate UI from ViewModel state and data logic, and avoid duplicating components.",
+        icon = Icons.Default.Tune
+    )
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AiModelsSettingsPage(
     selectedProvider: ProviderType,
@@ -669,6 +718,80 @@ internal fun AiModelsSettingsPage(
                     }
                 }
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Text(
+                text = "PROMPT TEMPLATES",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+                color = accentPalette.primary
+            )
+            Text(
+                text = "Tap a template to add or remove it from your AI instructions.",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_prompt_templates_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                PROMPT_TEMPLATES.forEach { template ->
+                    val isApplied = customSystemInstructions.contains(template.prompt)
+                    FilterChip(
+                        selected = isApplied,
+                        onClick = {
+                            val updated = if (isApplied) {
+                                customSystemInstructions
+                                    .replace(template.prompt, "")
+                                    .replace(Regex("\n{2,}"), "\n")
+                                    .trim()
+                            } else {
+                                if (customSystemInstructions.isBlank()) {
+                                    template.prompt
+                                } else {
+                                    "${customSystemInstructions.trimEnd()}\n${template.prompt}"
+                                }.take(4000)
+                            }
+                            onCustomSystemInstructionsChange(updated)
+                        },
+                        label = {
+                            Text(
+                                text = template.title,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isApplied) Icons.Default.Check else template.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accentPalette.primary.copy(alpha = 0.16f),
+                            selectedLabelColor = accentPalette.primary,
+                            selectedLeadingIconColor = accentPalette.primary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isApplied,
+                            selectedBorderColor = accentPalette.primary.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_prompt_template_${template.id}")
+                    )
+                }
+            }
         }
 
         // Collapsible Advanced Section: Sampling sliders, Manual model override, Inactive keys, Failover Simulator
@@ -719,11 +842,11 @@ internal fun AiModelsSettingsPage(
                     label = "Max Tokens",
                     valueLabel = "$maxTokens",
                     value = maxTokens.toFloat(),
-                    valueRange = 1024f..16384f,
-                    steps = 29,
+                    valueRange = 1024f..32768f,
+                    steps = 30,
                     accentColor = accentPalette.primary,
                     onValueChange = { raw ->
-                        onMaxTokensChange(((raw / 512f).roundToInt() * 512).coerceIn(1024, 16384))
+                        onMaxTokensChange(((raw / 1024f).roundToInt() * 1024).coerceIn(1024, 32768))
                     },
                     onValueChangeFinished = onSliderCommit,
                     testTag = "max_tokens_slider"

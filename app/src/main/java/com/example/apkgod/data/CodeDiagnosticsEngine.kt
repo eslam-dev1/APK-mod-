@@ -95,15 +95,29 @@ object CodeDiagnosticsEngine {
         RegexOption.IGNORE_CASE
     )
 
+    private const val MAX_DIAGNOSTIC_FILE_CHARS = 250_000
+    private const val MAX_PROJECT_DIAGNOSTICS = 200
+
     fun analyzeProject(files: Map<String, String>): List<CodeDiagnostic> {
         if (files.isEmpty()) return emptyList()
 
         val results = mutableListOf<CodeDiagnostic>()
         val isNative = ApkBuilder.isNativeAndroidProject(files)
 
-        files.forEach { (path, content) ->
+        for ((path, content) in files) {
+            if (results.size >= MAX_PROJECT_DIAGNOSTICS) break
+            if (content.length > MAX_DIAGNOSTIC_FILE_CHARS) {
+                results += diagnostic(
+                    filePath = path,
+                    lineNumber = 1,
+                    severity = DiagnosticSeverity.INFO,
+                    code = "DIAG_LARGE_FILE_SKIPPED",
+                    message = "Skipped deep static scan for large file ($path, ${content.length / 1024} KB)."
+                )
+                continue
+            }
             val lower = path.lowercase()
-            runCatching {
+            try {
                 when {
                     lower.endsWith(".html") || lower.endsWith(".htm") -> {
                         results += analyzeHtml(path, content, files.keys)
@@ -126,7 +140,8 @@ object CodeDiagnosticsEngine {
                         results += analyzeKotlinOrGradle(path, content, isNative)
                     }
                 }
-            }.onFailure { err ->
+            } catch (err: Throwable) {
+                if (err is OutOfMemoryError) break
                 results += diagnostic(
                     filePath = path,
                     lineNumber = 1,
@@ -149,14 +164,16 @@ object CodeDiagnosticsEngine {
             )
         }
 
-        return results.sortedWith(
-            compareBy<CodeDiagnostic>(
-                { severityWeight(it.severity) },
-                { it.filePath },
-                { it.lineNumber },
-                { it.column }
+        return results
+            .sortedWith(
+                compareBy<CodeDiagnostic>(
+                    { severityWeight(it.severity) },
+                    { it.filePath },
+                    { it.lineNumber },
+                    { it.column }
+                )
             )
-        )
+            .take(MAX_PROJECT_DIAGNOSTICS)
     }
 
     fun buildStatus(

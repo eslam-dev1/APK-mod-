@@ -53,7 +53,7 @@ class ModelDownloadForegroundService : Service() {
                 notificationObserverJob?.cancel()
                 notificationObserverJob = null
                 LocalLlamaManager.cancelDownload()
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopForegroundSafely()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -65,24 +65,28 @@ class ModelDownloadForegroundService : Service() {
                 val minValidBytes = intent.getLongExtra(EXTRA_MIN_VALID_BYTES, DEFAULT_MIN_VALID_BYTES)
 
                 if (url.isBlank() || fileName.isBlank()) {
-                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopForegroundSafely()
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
-                startForegroundWithNotification(
-                    buildProgressNotification(
-                        fileName = fileName,
-                        progress = DownloadProgress(
-                            isDownloading = true,
-                            isBackgroundServiceActive = true,
-                            statusLabel = "Connecting...",
-                            activeFileName = fileName,
-                            activeModelId = modelId,
-                            activeUrl = url
+                if (!startForegroundWithNotification(
+                        buildProgressNotification(
+                            fileName = fileName,
+                            progress = DownloadProgress(
+                                isDownloading = true,
+                                isBackgroundServiceActive = true,
+                                statusLabel = "Connecting...",
+                                activeFileName = fileName,
+                                activeModelId = modelId,
+                                activeUrl = url
+                            )
                         )
                     )
-                )
+                ) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
 
                 activeDownloadJob?.cancel()
                 notificationObserverJob?.cancel()
@@ -99,7 +103,9 @@ class ModelDownloadForegroundService : Service() {
                                     fileName = state.activeFileName ?: fileName,
                                     progress = state
                                 )
-                                notificationManager()?.notify(PROGRESS_NOTIFICATION_ID, notification)
+                                runCatching {
+                                    notificationManager()?.notify(PROGRESS_NOTIFICATION_ID, notification)
+                                }
                             }
                         }
                     }
@@ -116,10 +122,7 @@ class ModelDownloadForegroundService : Service() {
                             isBackgroundService = true
                         )
                         notificationObserverJob?.cancel()
-                        ServiceCompat.stopForeground(
-                            this@ModelDownloadForegroundService,
-                            ServiceCompat.STOP_FOREGROUND_REMOVE
-                        )
+                        stopForegroundSafely()
                         if (result.isSuccess) {
                             val savedFile = result.getOrThrow()
                             runCatching {
@@ -142,17 +145,11 @@ class ModelDownloadForegroundService : Service() {
                         }
                     } catch (_: CancellationException) {
                         notificationObserverJob?.cancel()
-                        ServiceCompat.stopForeground(
-                            this@ModelDownloadForegroundService,
-                            ServiceCompat.STOP_FOREGROUND_REMOVE
-                        )
+                        stopForegroundSafely()
                     } catch (e: Exception) {
                         Log.e(TAG, "Background model download error", e)
                         notificationObserverJob?.cancel()
-                        ServiceCompat.stopForeground(
-                            this@ModelDownloadForegroundService,
-                            ServiceCompat.STOP_FOREGROUND_REMOVE
-                        )
+                        stopForegroundSafely()
                         postOutcomeNotification(
                             title = "Download Failed: $fileName",
                             message = e.localizedMessage ?: "Unexpected download error.",
@@ -174,13 +171,25 @@ class ModelDownloadForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundWithNotification(notification: Notification) {
+    private fun startForegroundWithNotification(notification: Notification): Boolean {
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        ServiceCompat.startForeground(this, PROGRESS_NOTIFICATION_ID, notification, fgsType)
+        return runCatching {
+            ServiceCompat.startForeground(this, PROGRESS_NOTIFICATION_ID, notification, fgsType)
+            true
+        }.getOrElse { err ->
+            Log.e(TAG, "Failed to enter foreground state for model download", err)
+            false
+        }
+    }
+
+    private fun stopForegroundSafely() {
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
     }
 
     private fun notificationManager(): NotificationManager? =

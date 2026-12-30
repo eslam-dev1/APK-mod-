@@ -76,6 +76,10 @@ fun ProjectImportBottomSheet(
     isImporting: Boolean,
     importError: String?,
     lastReport: ImportedProjectReport?,
+    importProgress: TaskProgressUiState? = null,
+    onCancelImport: () -> Unit = {},
+    onDismissProgress: () -> Unit = {},
+    onCopiedLogs: ((Int) -> Unit)? = null,
     onImportZipStream: (inputStream: InputStream, fileNameHint: String?) -> Unit,
     onImportGitHubRepo: (repoUrl: String) -> Unit,
     onApplyQuickFix: ((Map<String, String>) -> Map<String, String>) -> Unit,
@@ -299,8 +303,19 @@ fun ProjectImportBottomSheet(
                 }
             }
 
-            // Error banner
-            val activeError = localPickerError ?: importError
+            // Real-time extraction / download progress panel with cancelable action & logs
+            if (importProgress != null) {
+                TaskProgressPanel(
+                    state = importProgress,
+                    onCancel = onCancelImport,
+                    onDismiss = onDismissProgress,
+                    onCopiedLogs = onCopiedLogs,
+                    initiallyLogsExpanded = importProgress.isActive || importProgress.phase == TaskPhase.FAILED
+                )
+            }
+
+            // Error banner (only show when not already presented inside the progress panel)
+            val activeError = localPickerError ?: importError.takeIf { importProgress == null }
             if (!activeError.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),

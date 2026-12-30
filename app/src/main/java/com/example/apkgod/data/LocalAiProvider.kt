@@ -113,7 +113,7 @@ data class LocalRuntimeConfig(
 ) {
     fun normalized(maxCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)): LocalRuntimeConfig =
         copy(
-            contextSize = contextSize.coerceIn(512, 8192),
+            contextSize = contextSize.coerceIn(512, LocalAiConstants.MAX_CONTEXT_SIZE),
             threads = threads.coerceIn(1, maxCores.coerceAtLeast(1)),
             temperature = temperature.coerceIn(0f, 1f),
             topP = topP.coerceIn(0.1f, 1f),
@@ -868,6 +868,8 @@ object LocalAiConstants {
         "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
     const val RECOMMENDED_MODEL_ESTIMATED_SIZE = "986 MB"
     const val DEFAULT_CONTEXT_SIZE = 4096
+    const val MAX_CONTEXT_SIZE = 32768
+    val CONTEXT_SIZE_OPTIONS = listOf(1024, 2048, 4096, 8192, 16384, 32768)
 }
 
 object LocalLlamaManager {

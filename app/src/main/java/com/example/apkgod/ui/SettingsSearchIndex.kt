@@ -15,10 +15,10 @@ internal object SettingsSearchCatalog {
     val entries: List<SettingsSearchEntry> = listOf(
         SettingsSearchEntry(
             id = "ai_system_instructions",
-            title = "AI Instructions (System Prompt)",
-            subtitle = "Set persistent custom rules, design style, and behavior for every build",
+            title = "AI Instructions & Prompt Templates",
+            subtitle = "Pick reusable prompt templates or set custom rules for every build",
             subPage = SettingsSubPage.AI_MODELS,
-            keywords = listOf("ai", "instructions", "system", "prompt", "rules", "persona", "custom", "style", "guidelines")
+            keywords = listOf("ai", "instructions", "system", "prompt", "template", "templates", "rules", "persona", "custom", "style", "guidelines")
         ),
         SettingsSearchEntry(
             id = "ai_provider",

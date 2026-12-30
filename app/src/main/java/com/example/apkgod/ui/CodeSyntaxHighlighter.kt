@@ -122,7 +122,6 @@ class CodeSyntaxHighlighter(
         private val CSS_NUMBER_REGEX = Regex("\\b\\d+(\\.\\d+)?(px|rem|em|%|vh|vw|s|ms|deg|fr)?\\b")
 
         private val JS_LINE_COMMENT_REGEX = Regex("//[^\\n]*")
-        private val JS_STRING_REGEX = Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'|`([^`\\\\]|\\\\.)*`")
         private val JS_KEYWORD_REGEX = Regex(
             "\\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|" +
                 "default|new|class|extends|this|super|import|export|from|as|try|catch|finally|" +
@@ -137,7 +136,6 @@ class CodeSyntaxHighlighter(
         private val JS_NUMBER_REGEX = Regex("\\b\\d+(\\.\\d+)?\\b")
         private val JS_METHOD_CALL_REGEX = Regex("\\.([a-zA-Z0-9_$]+)(?=\\()")
 
-        private val JSON_STRING_REGEX = Regex("\"([^\"\\\\\\n]|\\\\.)*\"")
         private val JSON_NUMBER_REGEX = Regex("\\b-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b")
         private val JSON_LITERAL_REGEX = Regex("\\b(true|false|null)\\b")
         private val JSON_PUNCTUATION_REGEX = Regex("[\\{\\}\\[\\]\\:,]")
@@ -221,35 +219,82 @@ class CodeSyntaxHighlighter(
                 highlightCache[key]?.let { return it }
             }
             val lowerPath = filePath.lowercase()
-            val built = buildAnnotatedString {
-                append(raw)
-                when {
-                    lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") ->
-                        highlightHtml(raw, this, palette)
-                    lowerPath.endsWith(".xml") || lowerPath.endsWith(".svg") || lowerPath.endsWith(".xsd") ->
-                        highlightXml(raw, this, palette)
-                    lowerPath.endsWith(".kt") || lowerPath.endsWith(".kts") ->
-                        highlightKotlin(raw, this, palette, isGradleScript = lowerPath.endsWith(".kts"))
-                    lowerPath.endsWith(".java") ->
-                        highlightJava(raw, this, palette)
-                    lowerPath.endsWith(".gradle") ->
-                        highlightKotlin(raw, this, palette, isGradleScript = true)
-                    lowerPath.endsWith(".json") ->
-                        highlightJson(raw, this, palette)
-                    lowerPath.endsWith(".properties") || lowerPath.endsWith(".env") || lowerPath.endsWith(".toml") ->
-                        highlightProperties(raw, this, palette)
-                    lowerPath.endsWith(".css") ->
-                        highlightCss(raw, this, palette)
-                    lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") ||
-                        lowerPath.endsWith(".ts") || lowerPath.endsWith(".tsx") || lowerPath.endsWith(".jsx") ->
-                        highlightJavascript(raw, this, palette)
-                    else -> Unit
+            val built = try {
+                buildAnnotatedString {
+                    append(raw)
+                    when {
+                        lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") ->
+                            highlightHtml(raw, this, palette)
+                        lowerPath.endsWith(".xml") || lowerPath.endsWith(".svg") || lowerPath.endsWith(".xsd") ->
+                            highlightXml(raw, this, palette)
+                        lowerPath.endsWith(".kt") || lowerPath.endsWith(".kts") ->
+                            highlightKotlin(raw, this, palette, isGradleScript = lowerPath.endsWith(".kts"))
+                        lowerPath.endsWith(".java") ->
+                            highlightJava(raw, this, palette)
+                        lowerPath.endsWith(".gradle") ->
+                            highlightKotlin(raw, this, palette, isGradleScript = true)
+                        lowerPath.endsWith(".json") ->
+                            highlightJson(raw, this, palette)
+                        lowerPath.endsWith(".properties") || lowerPath.endsWith(".env") || lowerPath.endsWith(".toml") ->
+                            highlightProperties(raw, this, palette)
+                        lowerPath.endsWith(".css") ->
+                            highlightCss(raw, this, palette)
+                        lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") ||
+                            lowerPath.endsWith(".ts") || lowerPath.endsWith(".tsx") || lowerPath.endsWith(".jsx") ->
+                            highlightJavascript(raw, this, palette)
+                        else -> Unit
+                    }
                 }
+            } catch (_: Throwable) {
+                return AnnotatedString(raw)
             }
             synchronized(cacheLock) {
                 highlightCache[key] = built
+                var cachedChars = highlightCache.keys.sumOf { it.textLength }
+                val maxCachedChars = (maxHighlightChars * 3).coerceAtMost(160_000)
+                val it = highlightCache.entries.iterator()
+                while (highlightCache.size > 1 && cachedChars > maxCachedChars && it.hasNext()) {
+                    cachedChars -= it.next().key.textLength
+                    it.remove()
+                }
             }
             return built
+        }
+
+        private fun scanStringLiteralRanges(
+            code: String,
+            quoteChars: String,
+            allowMultiline: Boolean
+        ): List<IntRange> {
+            val ranges = mutableListOf<IntRange>()
+            val len = code.length
+            var i = 0
+            while (i < len) {
+                val ch = code[i]
+                if (ch in quoteChars) {
+                    val start = i
+                    i++
+                    while (i < len) {
+                        val c = code[i]
+                        if (c == '\\' && i + 1 < len) {
+                            i += 2
+                            continue
+                        }
+                        if (!allowMultiline && c == '\n') {
+                            break
+                        }
+                        if (c == ch) {
+                            i++
+                            ranges.add(start until i)
+                            break
+                        }
+                        i++
+                    }
+                } else {
+                    i++
+                }
+            }
+            return ranges
         }
 
         private fun isCoveredBy(ranges: List<IntRange>, start: Int, end: Int): Boolean {
@@ -1207,9 +1252,9 @@ class CodeSyntaxHighlighter(
 
             fun isCovered(start: Int, end: Int): Boolean = isCoveredBy(commentRanges, start, end)
 
-            JS_STRING_REGEX.findAll(code).forEach { match ->
-                val start = offset + match.range.first
-                val end = offset + match.range.last + 1
+            scanStringLiteralRanges(code, "\"'`", allowMultiline = true).forEach { range ->
+                val start = offset + range.first
+                val end = offset + range.last + 1
                 if (!isCovered(start, end)) {
                     builder.addStyle(SpanStyle(color = colors.string), start, end)
                 }
@@ -1270,10 +1315,10 @@ class CodeSyntaxHighlighter(
         ) {
             val protectedRanges = mutableListOf<IntRange>()
 
-            // 1. JSON Strings ("key" or "value")
-            JSON_STRING_REGEX.findAll(code).forEach { match ->
-                val start = match.range.first
-                val end = match.range.last + 1
+            // 1. JSON Strings ("key" or "value") via iterative scanner (no regex recursion)
+            scanStringLiteralRanges(code, "\"", allowMultiline = false).forEach { range ->
+                val start = range.first
+                val end = range.last + 1
                 val isKey = isFollowedByColon(code, end)
 
                 if (isKey) {

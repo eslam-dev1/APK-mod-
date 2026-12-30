@@ -182,18 +182,21 @@ class OfflineLlmManagerTest {
         assertEquals(LocalAccelBackend.GPU, low.backend)
 
         val high = LocalRuntimeConfig(
-            contextSize = 32768,
+            contextSize = 65536,
             threads = 64,
             temperature = 2.0f,
             topP = 1.5f,
             topK = 500
         ).normalized(maxCores = 8)
-        assertEquals(8192, high.contextSize)
+        assertEquals(32768, high.contextSize)
         assertEquals(8, high.threads)
         assertEquals(1f, high.temperature, 0.0001f)
         assertEquals(1f, high.topP, 0.0001f)
         assertEquals(100, high.topK)
         assertEquals(LocalAccelBackend.CPU, high.backend)
+
+        val extended = LocalRuntimeConfig(contextSize = 16384).normalized(maxCores = 8)
+        assertEquals(16384, extended.contextSize)
     }
 
     @Test

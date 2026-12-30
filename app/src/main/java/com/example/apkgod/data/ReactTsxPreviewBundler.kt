@@ -11,6 +11,9 @@ import java.util.Locale
  */
 object ReactTsxPreviewBundler {
 
+    private const val MAX_INLINE_VFS_CHARS = 1_000_000
+    private const val MAX_INLINE_VFS_CHARS_LOW_RAM = 600_000
+
     private val ENTRY_CANDIDATES = listOf(
         "src/main.tsx",
         "src/main.jsx",
@@ -47,15 +50,15 @@ object ReactTsxPreviewBundler {
         }
         if (hasTsxOrJsx) return true
 
-        val htmlText = files.entries
-            .filter {
-                val lower = it.key.trimStart('/').lowercase(Locale.US)
-                lower == "index.html" || lower.endsWith("/index.html") || lower.endsWith(".html")
-            }
-            .joinToString("\n") { it.value }
-        return htmlText.contains(".tsx", ignoreCase = true) ||
-            htmlText.contains(".jsx", ignoreCase = true) ||
-            htmlText.contains(".ts\"", ignoreCase = true)
+        return files.entries.any { (rawPath, content) ->
+            val lower = rawPath.trimStart('/').lowercase(Locale.US)
+            val isHtml = lower == "index.html" || lower.endsWith("/index.html") || lower.endsWith(".html")
+            isHtml && (
+                content.contains(".tsx", ignoreCase = true) ||
+                    content.contains(".jsx", ignoreCase = true) ||
+                    content.contains(".ts\"", ignoreCase = true)
+                )
+        }
     }
 
     fun detectEntryModule(
@@ -178,11 +181,21 @@ object ReactTsxPreviewBundler {
             )
         }
 
-        val vfsPayload = buildVfsJsonPayload(normalizedFiles)
+        val maxVfsChars = if (DeviceMemoryProfile.isLowRamDevice) {
+            MAX_INLINE_VFS_CHARS_LOW_RAM
+        } else {
+            MAX_INLINE_VFS_CHARS
+        }
+        val vfsPayload = buildVfsJsonPayload(normalizedFiles, maxVfsChars)
+            ?: return buildOversizedPreviewFallbackHtml(normalizedFiles.size, entryPath)
 
-        val runtimeBootstrap = buildString {
-            appendLine("<script id=\"__apkgod_vfs_bundle\" type=\"application/json\">$vfsPayload</script>")
-            appendLine(buildRuntimeLoaderScript(entryPath, fallbackAppPath, htmlBaseDir))
+        val runtimeLoader = buildRuntimeLoaderScript(entryPath, fallbackAppPath, htmlBaseDir)
+        val runtimeBootstrap = buildString(vfsPayload.length + runtimeLoader.length + 96) {
+            append("<script id=\"__apkgod_vfs_bundle\" type=\"application/json\">")
+            append(vfsPayload)
+            append("</script>\n")
+            append(runtimeLoader)
+            append('\n')
         }
 
         return LivePreviewBundler.insertBeforeTagLiteral(
@@ -191,6 +204,24 @@ object ReactTsxPreviewBundler {
             snippet = runtimeBootstrap,
             appendIfMissing = true
         )
+    }
+
+    private fun buildOversizedPreviewFallbackHtml(fileCount: Int, entryPath: String): String {
+        val safeEntry = entryPath.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <body style="margin:0;padding:24px;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;line-height:1.5;">
+              <h3 style="margin:0 0 8px 0;color:#f8fafc;">Project Too Large for Live Preview</h3>
+              <p style="margin:0 0 10px 0;color:#cbd5e1;font-size:14px;">
+                This project ($fileCount files, entry: <code>$safeEntry</code>) exceeds the safe in-memory preview limit.
+              </p>
+              <p style="margin:0;color:#94a3b8;font-size:13px;">
+                Your files are still loaded safely. Open the <b>Code</b> tab to inspect or edit files, or build the APK normally.
+              </p>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
     internal fun extractExistingImportMap(rawHtml: String): LinkedHashMap<String, String> {
@@ -284,7 +315,10 @@ object ReactTsxPreviewBundler {
         return "{\n  \"imports\": {\n    $entriesJson\n  }\n}"
     }
 
-    internal fun buildVfsJsonPayload(normalizedFiles: Map<String, String>): String {
+    internal fun buildVfsJsonPayload(
+        normalizedFiles: Map<String, String>,
+        maxPayloadChars: Int = Int.MAX_VALUE
+    ): String? {
         val bundledEntries = normalizedFiles.entries.filter { (path, _) ->
             val lower = path.lowercase(Locale.US)
             !lower.endsWith(".d.ts") && (
@@ -297,10 +331,35 @@ object ReactTsxPreviewBundler {
                     lower.endsWith(".json")
                 )
         }
-        val entriesJson = bundledEntries.joinToString(",") { (path, content) ->
-            "\"${escapeJsonString(path)}\":\"${escapeJsonString(content)}\""
+        if (maxPayloadChars < Int.MAX_VALUE) {
+            var estimatedRawChars = 2L
+            for ((path, content) in bundledEntries) {
+                estimatedRawChars += path.length + content.length + 6L
+                if (estimatedRawChars > maxPayloadChars) {
+                    return null
+                }
+            }
         }
-        return "{$entriesJson}".replace("</", "<\\/")
+        val initialCap = if (maxPayloadChars < Int.MAX_VALUE) {
+            maxPayloadChars.coerceAtMost(256 * 1024)
+        } else {
+            1024
+        }
+        val sb = StringBuilder(initialCap)
+        sb.append('{')
+        var first = true
+        for ((path, content) in bundledEntries) {
+            if (!first) sb.append(',')
+            first = false
+            sb.append('"')
+            if (!appendEscapedJsonString(sb, path, maxPayloadChars)) return null
+            sb.append("\":\"")
+            if (!appendEscapedJsonString(sb, content, maxPayloadChars)) return null
+            sb.append('"')
+            if (sb.length > maxPayloadChars) return null
+        }
+        sb.append('}')
+        return sb.toString()
     }
 
     private fun buildRuntimeLoaderScript(
@@ -636,8 +695,11 @@ object ReactTsxPreviewBundler {
         }
     }
 
-    private fun escapeJsonString(raw: String): String {
-        val sb = StringBuilder(raw.length + 16)
+    private fun appendEscapedJsonString(
+        sb: StringBuilder,
+        raw: String,
+        maxLength: Int = Int.MAX_VALUE
+    ): Boolean {
         for (ch in raw) {
             when (ch) {
                 '\\' -> sb.append("\\\\")
@@ -651,13 +713,24 @@ object ReactTsxPreviewBundler {
                 '>' -> sb.append("\\u003E")
                 else -> {
                     if (ch.code < 0x20) {
-                        sb.append(String.format(Locale.US, "\\u%04x", ch.code))
+                        sb.append("\\u00")
+                        sb.append(HEX_DIGITS[(ch.code ushr 4) and 0xF])
+                        sb.append(HEX_DIGITS[ch.code and 0xF])
                     } else {
                         sb.append(ch)
                     }
                 }
             }
+            if (sb.length > maxLength) return false
         }
+        return true
+    }
+
+    private fun escapeJsonString(raw: String): String {
+        val sb = StringBuilder(raw.length + 16)
+        appendEscapedJsonString(sb, raw)
         return sb.toString()
     }
+
+    private const val HEX_DIGITS = "0123456789abcdef"
 }

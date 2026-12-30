@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.ActionMode
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +71,7 @@ import com.example.apkgod.ui.CompilerLogAutoFixSheet
 import com.example.apkgod.ui.FailoverBanner
 import com.example.apkgod.ui.LocalAdaptiveDisplaySpec
 import com.example.apkgod.ui.ProjectImportBottomSheet
+import com.example.apkgod.ui.TaskProgressPanel
 import com.example.apkgod.ui.MainTopBar
 import com.example.apkgod.ui.ModelSelectorBottomSheet
 import com.example.apkgod.ui.OfflineLlmTabScreen
@@ -120,6 +123,41 @@ private val NAV_TABS = listOf(
 
 class MainActivity : ComponentActivity() {
     private var activeViewModelRef: WeakReference<MainViewModel>? = null
+    private var activeFloatingActionModeRef: WeakReference<ActionMode>? = null
+
+    override fun onActionModeStarted(mode: ActionMode?) {
+        super.onActionModeStarted(mode)
+        if (mode != null && mode.type == ActionMode.TYPE_FLOATING) {
+            activeFloatingActionModeRef = WeakReference(mode)
+        }
+    }
+
+    override fun onActionModeFinished(mode: ActionMode?) {
+        super.onActionModeFinished(mode)
+        if (mode != null && activeFloatingActionModeRef?.get() === mode) {
+            activeFloatingActionModeRef = null
+        }
+    }
+
+    private fun finishFloatingActionModeSafely() {
+        val mode = activeFloatingActionModeRef?.get() ?: return
+        activeFloatingActionModeRef = null
+        runCatching {
+            if (mode.type == ActionMode.TYPE_FLOATING) {
+                mode.finish()
+            }
+        }
+    }
+
+    override fun onPause() {
+        finishFloatingActionModeSafely()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        finishFloatingActionModeSafely()
+        super.onDestroy()
+    }
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
@@ -167,6 +205,11 @@ class MainActivity : ComponentActivity() {
                 )
                 SideEffect { activeViewModelRef = WeakReference(viewModel) }
                 val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+                val focusManager = LocalFocusManager.current
+                LaunchedEffect(selectedTab) {
+                    focusManager.clearFocus(force = true)
+                    finishFloatingActionModeSafely()
+                }
                 val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
                 val selectedProvider by viewModel.selectedProvider.collectAsStateWithLifecycle()
                 val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
@@ -272,6 +315,7 @@ class MainActivity : ComponentActivity() {
                         val isImportingProject by viewModel.isImportingProject.collectAsStateWithLifecycle()
                         val importError by viewModel.importError.collectAsStateWithLifecycle()
                         val lastImportReport by viewModel.lastImportReport.collectAsStateWithLifecycle()
+                        val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
                         val showCompilerLogAutoFixDialog by viewModel.showCompilerLogAutoFixDialog.collectAsStateWithLifecycle()
                         val showAiInstructionsSheet by viewModel.showAiInstructionsSheet.collectAsStateWithLifecycle()
                         val splitPreviewEnabled by viewModel.splitPreviewEnabled.collectAsStateWithLifecycle()
@@ -522,6 +566,10 @@ class MainActivity : ComponentActivity() {
                             isImporting = isImportingProject,
                             importError = importError,
                             lastReport = lastImportReport,
+                            importProgress = importProgress,
+                            onCancelImport = { viewModel.cancelProjectImport() },
+                            onDismissProgress = { viewModel.clearImportProgress() },
+                            onCopiedLogs = { count -> viewModel.showToast("Copied $count log lines") },
                             onImportZipStream = { stream, fileNameHint ->
                                 viewModel.importZipArchive(stream, fileNameHint)
                             },
@@ -1026,7 +1074,26 @@ class MainActivity : ComponentActivity() {
                             }
 
                             AnimatedVisibility(
-                                visible = apkExportProgress != null && apkBuildState is ApkBuildUiState.Hidden && selectedTab != MainViewModel.TAB_SETTINGS,
+                                visible = importProgress?.isActive == true && !showProjectImportSheet,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 68.dp)
+                                    .widthIn(max = 520.dp)
+                            ) {
+                                importProgress?.let { activeImport ->
+                                    TaskProgressPanel(
+                                        state = activeImport,
+                                        onCancel = { viewModel.cancelProjectImport() },
+                                        onDismiss = { viewModel.clearImportProgress() },
+                                        onCopiedLogs = { count -> viewModel.showToast("Copied $count log lines") },
+                                        initiallyLogsExpanded = false
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = apkExportProgress != null && apkBuildState is ApkBuildUiState.Hidden && selectedTab != MainViewModel.TAB_SETTINGS && !(importProgress?.isActive == true && !showProjectImportSheet),
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .statusBarsPadding()

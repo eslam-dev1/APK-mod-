@@ -34,6 +34,8 @@ object LivePreviewBundler {
 
     const val PREVIEW_HOST = "codecraft.local"
     const val PREVIEW_BASE_URL = "https://$PREVIEW_HOST/"
+    private const val MAX_INLINE_BUNDLE_CHARS = 1_100_000
+    private const val MAX_INLINE_BUNDLE_CHARS_LOW_RAM = 650_000
 
     private val HEAD_CLOSE_REGEX = "</head\\s*>".toRegex(RegexOption.IGNORE_CASE)
     private val BODY_CLOSE_REGEX = "</body\\s*>".toRegex(RegexOption.IGNORE_CASE)
@@ -129,11 +131,22 @@ object LivePreviewBundler {
             )
         }
 
+        val maxBundleChars = if (DeviceMemoryProfile.isLowRamDevice) {
+            MAX_INLINE_BUNDLE_CHARS_LOW_RAM
+        } else {
+            MAX_INLINE_BUNDLE_CHARS
+        }
+        if (rawHtml.length > maxBundleChars) {
+            return buildOversizedWebPreviewFallbackHtml(normalizedFiles.size, htmlEntryPath)
+        }
+
         val baseDir = htmlEntryPath?.substringBeforeLast('/', missingDelimiterValue = "") ?: ""
 
         var hasLocalCssRef = false
         var hasLocalJsRef = false
         var hasLocalModuleJs = false
+        var inlinedAssetChars = rawHtml.length.toLong()
+        var exceededInlineBudget = false
         val deferredLocalScripts = mutableListOf<String>()
 
         // 1. Inline referenced local stylesheets in place to preserve cascade order.
@@ -155,7 +168,13 @@ object LivePreviewBundler {
                 ?: findUniqueBasenameKey(normalizedFiles, href)
             if (key != null) {
                 hasLocalCssRef = true
-                val cssContent = escapeClosingStyle(normalizedFiles[key].orEmpty())
+                val rawCss = normalizedFiles[key].orEmpty()
+                if (inlinedAssetChars + rawCss.length > maxBundleChars) {
+                    exceededInlineBudget = true
+                    return@replaceWithLiteral "<link rel=\"stylesheet\" href=\"${PREVIEW_BASE_URL}${key}\">"
+                }
+                inlinedAssetChars += rawCss.length
+                val cssContent = escapeClosingStyle(rawCss)
                 "<style data-source=\"${escapeHtmlAttr(key)}\">\n$cssContent\n</style>"
             } else {
                 match.value
@@ -194,7 +213,13 @@ object LivePreviewBundler {
                     hasLocalModuleJs = true
                     "<script type=\"module\" src=\"${PREVIEW_BASE_URL}${key}\"></script>"
                 } else {
-                    val jsContent = escapeClosingScript(normalizedFiles[key].orEmpty())
+                    val rawJs = normalizedFiles[key].orEmpty()
+                    if (inlinedAssetChars + rawJs.length > maxBundleChars) {
+                        exceededInlineBudget = true
+                        return@replaceWithLiteral "<script src=\"${PREVIEW_BASE_URL}${key}\"></script>"
+                    }
+                    inlinedAssetChars += rawJs.length
+                    val jsContent = escapeClosingScript(rawJs)
                     val inlinedScript = "<script data-source=\"${escapeHtmlAttr(key)}\">\n$jsContent\n</script>"
                     val isDeferred = DEFER_ATTR_REGEX.containsMatchIn(attrs) && !ASYNC_ATTR_REGEX.containsMatchIn(attrs)
                     if (isDeferred) {
@@ -219,13 +244,17 @@ object LivePreviewBundler {
         }
 
         // 3. Fallback: if the HTML didn't reference any local CSS/JS (e.g. a quick snippet where
-        // the model forgot <link>/<script>), inject root-level CSS/JS files safely.
-        if (!hasLocalCssRef) {
-            val fallbackCss = normalizedFiles.entries
-                .filter { it.key.endsWith(".css", ignoreCase = true) && it.value.isNotBlank() }
-                .joinToString("\n\n") { (path, css) ->
-                    "/* $path */\n${escapeClosingStyle(css)}"
-                }
+        // the model forgot <link>/<script>), inject root-level CSS/JS files safely up to the budget.
+        if (!hasLocalCssRef && !exceededInlineBudget) {
+            val cssBudgetRemaining = (maxBundleChars - result.length).coerceAtLeast(0)
+            val fallbackCss = buildBoundedAssetBlock(
+                entries = normalizedFiles.entries.filter {
+                    it.key.endsWith(".css", ignoreCase = true) && it.value.isNotBlank()
+                },
+                maxChars = cssBudgetRemaining
+            ) { path, css ->
+                "/* $path */\n${escapeClosingStyle(css)}"
+            }
             if (fallbackCss.isNotBlank()) {
                 result = insertBeforeTagLiteral(
                     html = result,
@@ -236,15 +265,17 @@ object LivePreviewBundler {
             }
         }
 
-        if (!hasLocalJsRef && !hasLocalModuleJs) {
-            val fallbackJs = normalizedFiles.entries
-                .filter {
+        if (!hasLocalJsRef && !hasLocalModuleJs && !exceededInlineBudget) {
+            val jsBudgetRemaining = (maxBundleChars - result.length).coerceAtLeast(0)
+            val fallbackJs = buildBoundedAssetBlock(
+                entries = normalizedFiles.entries.filter {
                     (it.key.endsWith(".js", ignoreCase = true) || it.key.endsWith(".mjs", ignoreCase = true)) &&
                         it.value.isNotBlank()
-                }
-                .joinToString("\n\n") { (path, js) ->
-                    "// $path\n${escapeClosingScript(js)}"
-                }
+                },
+                maxChars = jsBudgetRemaining
+            ) { path, js ->
+                "// $path\n${escapeClosingScript(js)}"
+            }
             if (fallbackJs.isNotBlank()) {
                 result = insertBeforeTagLiteral(
                     html = result,
@@ -256,6 +287,45 @@ object LivePreviewBundler {
         }
 
         return result
+    }
+
+    private fun buildBoundedAssetBlock(
+        entries: List<Map.Entry<String, String>>,
+        maxChars: Int,
+        formatter: (String, String) -> String
+    ): String {
+        if (entries.isEmpty() || maxChars <= 0) return ""
+        val sb = StringBuilder(minOf(maxChars, 16_384))
+        for ((path, content) in entries) {
+            val separatorLen = if (sb.isNotEmpty()) 2 else 0
+            if (sb.length.toLong() + separatorLen + path.length + content.length + 12L > maxChars) {
+                break
+            }
+            if (separatorLen > 0) sb.append("\n\n")
+            sb.append(formatter(path, content))
+        }
+        return sb.toString()
+    }
+
+    private fun buildOversizedWebPreviewFallbackHtml(fileCount: Int, entryPath: String?): String {
+        val safeEntry = (entryPath ?: "index.html")
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <body style="margin:0;padding:24px;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;line-height:1.5;">
+              <h3 style="margin:0 0 8px 0;color:#f8fafc;">Project Too Large for Live Preview</h3>
+              <p style="margin:0 0 10px 0;color:#cbd5e1;font-size:14px;">
+                This project ($fileCount files, entry: <code>$safeEntry</code>) exceeds the safe in-memory preview limit.
+              </p>
+              <p style="margin:0;color:#94a3b8;font-size:13px;">
+                Your files are still loaded safely. Open the <b>Code</b> tab to inspect or edit files, or build the APK normally.
+              </p>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
     /**

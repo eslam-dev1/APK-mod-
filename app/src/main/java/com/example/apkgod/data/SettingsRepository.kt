@@ -2,17 +2,22 @@ package com.example.apkgod.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -193,14 +198,23 @@ object ApiKeyPool {
 }
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "apkgod_settings"
+    name = "apkgod_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 class SettingsRepository(private val context: Context) {
 
-    val settingsFlow: Flow<AiSettings> = context.settingsDataStore.data.map { prefs ->
-        mapPreferences(prefs)
-    }
+    val settingsFlow: Flow<AiSettings> = context.settingsDataStore.data
+        .catch { err ->
+            if (err is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw err
+            }
+        }
+        .map { prefs ->
+            mapPreferences(prefs)
+        }
 
     suspend fun getSettings(): AiSettings = settingsFlow.first()
 
@@ -240,71 +254,12 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun saveSettings(settings: AiSettings) {
         context.settingsDataStore.edit { prefs ->
-            prefs[KEY_GEMINI_API_KEY] = settings.geminiApiKey.trim()
-            prefs[KEY_GROQ_API_KEY] = settings.groqApiKey.trim()
-            prefs[KEY_OPENROUTER_API_KEY] = settings.openRouterApiKey.trim()
-            prefs[KEY_OPENAI_API_KEY] = settings.openAiApiKey.trim()
-            val cleanModel = settings.modelName.removePrefix("models/").trim()
-            val enforcedModel = if (cleanModel.isBlank() ||
-                !ModelDiscoveryService.isFreeModel(settings.selectedProvider, cleanModel)
-            ) {
-                settings.selectedProvider.defaultModel
-            } else {
-                cleanModel
-            }
-            prefs[KEY_MODEL_NAME] = enforcedModel
-            prefs[KEY_AUTO_SELECT_MODEL] = settings.autoSelectModel
-            prefs[KEY_TEMPERATURE] = settings.temperature.coerceIn(0f, 1f)
-            prefs[KEY_MAX_TOKENS] = settings.maxTokens.coerceIn(1024, 16384)
-            prefs[KEY_TOP_P] = settings.topP.coerceIn(0f, 1f)
-            prefs[KEY_THEME_MODE] = settings.themeMode.id
-            prefs[KEY_ACCENT_COLOR] = settings.accentColor.id
-            prefs[KEY_EDITOR_THEME] = settings.editorTheme.id
-            prefs[KEY_AUTO_SAVE_ENABLED] = settings.autoSaveEnabled
-            prefs[KEY_AUTO_APPLY_AI_CHANGES] = settings.autoApplyAiChanges
-            prefs[KEY_BUILD_NOTIFICATIONS_ENABLED] = settings.buildNotificationsEnabled
-            prefs[KEY_LOW_RAM_MODE] = settings.lowRamMode.id
-            prefs[KEY_LOCAL_BUILD_SERVER_URL] = settings.localBuildServerUrl.trim()
-            prefs[KEY_PROJECT_TARGET_TYPE] = settings.projectTargetType.id
-            val trimmedPath = settings.localModelPath.trim()
-            if (trimmedPath.isEmpty()) {
-                prefs.remove(KEY_LOCAL_MODEL_PATH)
-            } else {
-                prefs[KEY_LOCAL_MODEL_PATH] = trimmedPath
-            }
-            if (settings.failoverPriorities.isEmpty()) {
-                prefs.remove(KEY_FAILOVER_PRIORITIES)
-            } else {
-                val json = buildJsonObject {
-                    settings.failoverPriorities.forEach { (provider, sequence) ->
-                        val sanitized = ModelDiscoveryService.filterFreeModels(provider, sequence)
-                        if (sanitized.isNotEmpty()) {
-                            putJsonArray(provider.id) {
-                                sanitized.forEach { add(it) }
-                            }
-                        }
-                    }
-                }
-                prefs[KEY_FAILOVER_PRIORITIES] = json.toString()
-            }
-            val cleanedBackups = encodeBackupApiKeys(settings)
-            if (cleanedBackups == null) {
-                prefs.remove(KEY_BACKUP_API_KEYS)
-            } else {
-                prefs[KEY_BACKUP_API_KEYS] = cleanedBackups
-            }
-            val cleanInstructions = settings.customSystemInstructions.trim().take(4000)
-            if (cleanInstructions.isEmpty()) {
-                prefs.remove(KEY_CUSTOM_SYSTEM_INSTRUCTIONS)
-            } else {
-                prefs[KEY_CUSTOM_SYSTEM_INSTRUCTIONS] = cleanInstructions
-            }
+            writeSettingsToPreferences(prefs, settings)
         }
     }
-
     suspend fun saveBackupApiKeys(settings: AiSettings, backupApiKeys: Map<ProviderType, List<String>>) {
         context.settingsDataStore.edit { prefs ->
-            val encoded = encodeBackupApiKeys(settings.copy(backupApiKeys = backupApiKeys))
+            val encoded = encodeBackupApiKeysStatic(settings.copy(backupApiKeys = backupApiKeys))
             if (encoded == null) {
                 prefs.remove(KEY_BACKUP_API_KEYS)
             } else {
@@ -407,114 +362,11 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    private fun mapPreferences(prefs: Preferences): AiSettings {
-        val provider = ProviderType.fromId(prefs[KEY_SELECTED_PROVIDER] ?: ProviderType.GEMINI.id)
-        val rawSavedModel = prefs[KEY_MODEL_NAME].orEmpty().removePrefix("models/").trim()
-        val savedModel = if (rawSavedModel.isBlank() ||
-            !ModelDiscoveryService.isFreeModel(provider, rawSavedModel)
-        ) {
-            provider.defaultModel
-        } else {
-            rawSavedModel
-        }
-        val savedGeminiKey = prefs[KEY_GEMINI_API_KEY].orEmpty()
-            .ifBlank { defaultBuildConfigKey(BuildConfig.GEMINI_API_KEY, "MY_GEMINI_API_KEY") }
-        val savedGroqKey = prefs[KEY_GROQ_API_KEY].orEmpty()
-            .ifBlank { defaultBuildConfigKey(BuildConfig.GROQ_API_KEY, "MY_GROQ_API_KEY") }
-        val savedOpenRouterKey = prefs[KEY_OPENROUTER_API_KEY].orEmpty()
-            .ifBlank { defaultBuildConfigKey(BuildConfig.OPENROUTER_API_KEY, "MY_OPENROUTER_API_KEY") }
-        val savedOpenAiKey = prefs[KEY_OPENAI_API_KEY].orEmpty()
-            .ifBlank { defaultBuildConfigKey(BuildConfig.OPENAI_API_KEY, "MY_OPENAI_API_KEY") }
-
-        return AiSettings(
-            selectedProvider = provider,
-            geminiApiKey = savedGeminiKey,
-            groqApiKey = savedGroqKey,
-            openRouterApiKey = savedOpenRouterKey,
-            openAiApiKey = savedOpenAiKey,
-            modelName = savedModel.ifBlank { provider.defaultModel },
-            autoSelectModel = prefs[KEY_AUTO_SELECT_MODEL] ?: true,
-            temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0f, 1f),
-            maxTokens = (prefs[KEY_MAX_TOKENS] ?: 8192).coerceIn(1024, 16384),
-            topP = (prefs[KEY_TOP_P] ?: 0.95f).coerceIn(0f, 1f),
-            themeMode = AppThemeMode.fromId(prefs[KEY_THEME_MODE] ?: AppThemeMode.DARK.id),
-            accentColor = AccentColorOption.fromId(prefs[KEY_ACCENT_COLOR]),
-            editorTheme = EditorTheme.fromId(prefs[KEY_EDITOR_THEME]),
-            autoSaveEnabled = prefs[KEY_AUTO_SAVE_ENABLED] ?: true,
-            autoApplyAiChanges = prefs[KEY_AUTO_APPLY_AI_CHANGES] ?: true,
-            buildNotificationsEnabled = prefs[KEY_BUILD_NOTIFICATIONS_ENABLED] ?: false,
-            lowRamMode = LowRamMode.fromId(prefs[KEY_LOW_RAM_MODE]),
-            localBuildServerUrl = prefs[KEY_LOCAL_BUILD_SERVER_URL].orEmpty(),
-            localModelPath = prefs[KEY_LOCAL_MODEL_PATH].orEmpty(),
-            projectTargetType = ProjectTargetType.fromId(prefs[KEY_PROJECT_TARGET_TYPE]),
-            failoverPriorities = decodeFailoverPriorities(prefs[KEY_FAILOVER_PRIORITIES]),
-            backupApiKeys = decodeBackupApiKeys(prefs[KEY_BACKUP_API_KEYS]),
-            customSystemInstructions = prefs[KEY_CUSTOM_SYSTEM_INSTRUCTIONS].orEmpty()
-        )
-    }
-
-    private fun encodeBackupApiKeys(settings: AiSettings): String? {
-        val entries = settings.backupApiKeys.entries
-            .filter { it.key != ProviderType.LOCAL }
-            .mapNotNull { (provider, keys) ->
-                val sanitized = ApiKeyPool.sanitizeBackups(settings.primaryKeyFor(provider), keys)
-                if (sanitized.isEmpty()) null else provider to sanitized
-            }
-        if (entries.isEmpty()) return null
-        return buildJsonObject {
-            entries.forEach { (provider, keys) ->
-                putJsonArray(provider.id) {
-                    keys.forEach { add(it) }
-                }
-            }
-        }.toString()
-    }
-
-    private fun decodeBackupApiKeys(rawJson: String?): Map<ProviderType, List<String>> {
-        if (rawJson.isNullOrBlank()) return emptyMap()
-        val root = runCatching { AppJson.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
-            ?: return emptyMap()
-        return buildMap {
-            root.forEach { (providerId, element) ->
-                val provider = ProviderType.entries.firstOrNull { it.id == providerId && it != ProviderType.LOCAL }
-                    ?: return@forEach
-                val arr = element as? JsonArray ?: return@forEach
-                val rawList = arr.mapNotNull {
-                    (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() }
-                }.distinct().take(ApiKeyPool.MAX_BACKUP_KEYS_PER_PROVIDER)
-                if (rawList.isNotEmpty()) {
-                    put(provider, rawList)
-                }
-            }
-        }
-    }
-
-    private fun decodeFailoverPriorities(rawJson: String?): Map<ProviderType, List<String>> {
-        if (rawJson.isNullOrBlank()) return emptyMap()
-        val root = runCatching { AppJson.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
-            ?: return emptyMap()
-        return buildMap {
-            root.forEach { (providerId, element) ->
-                val provider = ProviderType.entries.firstOrNull { it.id == providerId } ?: return@forEach
-                val arr = element as? JsonArray ?: return@forEach
-                val rawList = arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
-                if (rawList.isNotEmpty()) {
-                    put(provider, ModelDiscoveryService.filterFreeModels(provider, rawList))
-                }
-            }
-        }
-    }
+    internal fun mapPreferences(prefs: Preferences): AiSettings =
+        mapPreferencesToSettings(prefs)
 
     private fun defaultBuildConfigKey(rawValue: String, placeholder: String): String =
-        rawValue.trim()
-            .takeIf {
-                it.isNotEmpty() &&
-                    it != placeholder &&
-                    it != "dummy" &&
-                    it != "dummy_key" &&
-                    it != "your_api_key_here"
-            }
-            .orEmpty()
+        defaultBuildConfigKeyStatic(rawValue, placeholder)
 
     companion object {
         private val KEY_SELECTED_PROVIDER = stringPreferencesKey("selected_provider")
@@ -542,5 +394,177 @@ class SettingsRepository(private val context: Context) {
         private val KEY_API_USAGE_JSON = stringPreferencesKey("api_usage_monitor_json")
         private val KEY_SIGNING_PROGUARD_JSON = stringPreferencesKey("signing_proguard_config_json")
         private val KEY_CUSTOM_SYSTEM_INSTRUCTIONS = stringPreferencesKey("custom_system_instructions")
+
+        internal fun writeSettingsToPreferences(prefs: MutablePreferences, settings: AiSettings) {
+            prefs[KEY_SELECTED_PROVIDER] = settings.selectedProvider.id
+            prefs[KEY_GEMINI_API_KEY] = settings.geminiApiKey.trim()
+            prefs[KEY_GROQ_API_KEY] = settings.groqApiKey.trim()
+            prefs[KEY_OPENROUTER_API_KEY] = settings.openRouterApiKey.trim()
+            prefs[KEY_OPENAI_API_KEY] = settings.openAiApiKey.trim()
+            val cleanModel = settings.modelName.removePrefix("models/").trim()
+            val enforcedModel = if (cleanModel.isBlank() ||
+                !ModelDiscoveryService.isFreeModel(settings.selectedProvider, cleanModel)
+            ) {
+                settings.selectedProvider.defaultModel
+            } else {
+                cleanModel
+            }
+            prefs[KEY_MODEL_NAME] = enforcedModel
+            prefs[KEY_AUTO_SELECT_MODEL] = settings.autoSelectModel
+            prefs[KEY_TEMPERATURE] = settings.temperature.coerceIn(0f, 1f)
+            prefs[KEY_MAX_TOKENS] = settings.maxTokens.coerceIn(1024, 32768)
+            prefs[KEY_TOP_P] = settings.topP.coerceIn(0f, 1f)
+            prefs[KEY_THEME_MODE] = settings.themeMode.id
+            prefs[KEY_ACCENT_COLOR] = settings.accentColor.id
+            prefs[KEY_EDITOR_THEME] = settings.editorTheme.id
+            prefs[KEY_AUTO_SAVE_ENABLED] = settings.autoSaveEnabled
+            prefs[KEY_AUTO_APPLY_AI_CHANGES] = settings.autoApplyAiChanges
+            prefs[KEY_BUILD_NOTIFICATIONS_ENABLED] = settings.buildNotificationsEnabled
+            prefs[KEY_LOW_RAM_MODE] = settings.lowRamMode.id
+            prefs[KEY_LOCAL_BUILD_SERVER_URL] = settings.localBuildServerUrl.trim()
+            prefs[KEY_PROJECT_TARGET_TYPE] = settings.projectTargetType.id
+            val trimmedPath = settings.localModelPath.trim()
+            if (trimmedPath.isEmpty()) {
+                prefs.remove(KEY_LOCAL_MODEL_PATH)
+            } else {
+                prefs[KEY_LOCAL_MODEL_PATH] = trimmedPath
+            }
+            if (settings.failoverPriorities.isEmpty()) {
+                prefs.remove(KEY_FAILOVER_PRIORITIES)
+            } else {
+                val json = buildJsonObject {
+                    settings.failoverPriorities.forEach { (provider, sequence) ->
+                        val sanitized = ModelDiscoveryService.filterFreeModels(provider, sequence)
+                        if (sanitized.isNotEmpty()) {
+                            putJsonArray(provider.id) {
+                                sanitized.forEach { add(it) }
+                            }
+                        }
+                    }
+                }
+                prefs[KEY_FAILOVER_PRIORITIES] = json.toString()
+            }
+            val cleanedBackups = encodeBackupApiKeysStatic(settings)
+            if (cleanedBackups == null) {
+                prefs.remove(KEY_BACKUP_API_KEYS)
+            } else {
+                prefs[KEY_BACKUP_API_KEYS] = cleanedBackups
+            }
+            val cleanInstructions = settings.customSystemInstructions.trim().take(4000)
+            if (cleanInstructions.isEmpty()) {
+                prefs.remove(KEY_CUSTOM_SYSTEM_INSTRUCTIONS)
+            } else {
+                prefs[KEY_CUSTOM_SYSTEM_INSTRUCTIONS] = cleanInstructions
+            }
+        }
+
+        internal fun mapPreferencesToSettings(prefs: Preferences): AiSettings {
+            val provider = ProviderType.fromId(prefs[KEY_SELECTED_PROVIDER] ?: ProviderType.GEMINI.id)
+            val rawSavedModel = prefs[KEY_MODEL_NAME].orEmpty().removePrefix("models/").trim()
+            val savedModel = if (rawSavedModel.isBlank() ||
+                !ModelDiscoveryService.isFreeModel(provider, rawSavedModel)
+            ) {
+                provider.defaultModel
+            } else {
+                rawSavedModel
+            }
+            val savedGeminiKey = prefs[KEY_GEMINI_API_KEY].orEmpty()
+                .ifBlank { defaultBuildConfigKeyStatic(BuildConfig.GEMINI_API_KEY, "MY_GEMINI_API_KEY") }
+            val savedGroqKey = prefs[KEY_GROQ_API_KEY].orEmpty()
+                .ifBlank { defaultBuildConfigKeyStatic(BuildConfig.GROQ_API_KEY, "MY_GROQ_API_KEY") }
+            val savedOpenRouterKey = prefs[KEY_OPENROUTER_API_KEY].orEmpty()
+                .ifBlank { defaultBuildConfigKeyStatic(BuildConfig.OPENROUTER_API_KEY, "MY_OPENROUTER_API_KEY") }
+            val savedOpenAiKey = prefs[KEY_OPENAI_API_KEY].orEmpty()
+                .ifBlank { defaultBuildConfigKeyStatic(BuildConfig.OPENAI_API_KEY, "MY_OPENAI_API_KEY") }
+
+            return AiSettings(
+                selectedProvider = provider,
+                geminiApiKey = savedGeminiKey,
+                groqApiKey = savedGroqKey,
+                openRouterApiKey = savedOpenRouterKey,
+                openAiApiKey = savedOpenAiKey,
+                modelName = savedModel.ifBlank { provider.defaultModel },
+                autoSelectModel = prefs[KEY_AUTO_SELECT_MODEL] ?: true,
+                temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0f, 1f),
+                maxTokens = (prefs[KEY_MAX_TOKENS] ?: 8192).coerceIn(1024, 32768),
+                topP = (prefs[KEY_TOP_P] ?: 0.95f).coerceIn(0f, 1f),
+                themeMode = AppThemeMode.fromId(prefs[KEY_THEME_MODE] ?: AppThemeMode.DARK.id),
+                accentColor = AccentColorOption.fromId(prefs[KEY_ACCENT_COLOR]),
+                editorTheme = EditorTheme.fromId(prefs[KEY_EDITOR_THEME]),
+                autoSaveEnabled = prefs[KEY_AUTO_SAVE_ENABLED] ?: true,
+                autoApplyAiChanges = prefs[KEY_AUTO_APPLY_AI_CHANGES] ?: true,
+                buildNotificationsEnabled = prefs[KEY_BUILD_NOTIFICATIONS_ENABLED] ?: false,
+                lowRamMode = LowRamMode.fromId(prefs[KEY_LOW_RAM_MODE]),
+                localBuildServerUrl = prefs[KEY_LOCAL_BUILD_SERVER_URL].orEmpty(),
+                localModelPath = prefs[KEY_LOCAL_MODEL_PATH].orEmpty(),
+                projectTargetType = ProjectTargetType.fromId(prefs[KEY_PROJECT_TARGET_TYPE]),
+                failoverPriorities = decodeFailoverPrioritiesStatic(prefs[KEY_FAILOVER_PRIORITIES]),
+                backupApiKeys = decodeBackupApiKeysStatic(prefs[KEY_BACKUP_API_KEYS]),
+                customSystemInstructions = prefs[KEY_CUSTOM_SYSTEM_INSTRUCTIONS].orEmpty()
+            )
+        }
+
+        private fun encodeBackupApiKeysStatic(settings: AiSettings): String? {
+            val entries = settings.backupApiKeys.entries
+                .filter { it.key != ProviderType.LOCAL }
+                .mapNotNull { (provider, keys) ->
+                    val sanitized = ApiKeyPool.sanitizeBackups(settings.primaryKeyFor(provider), keys)
+                    if (sanitized.isEmpty()) null else provider to sanitized
+                }
+            if (entries.isEmpty()) return null
+            return buildJsonObject {
+                entries.forEach { (provider, keys) ->
+                    putJsonArray(provider.id) {
+                        keys.forEach { add(it) }
+                    }
+                }
+            }.toString()
+        }
+
+        private fun decodeBackupApiKeysStatic(rawJson: String?): Map<ProviderType, List<String>> {
+            if (rawJson.isNullOrBlank()) return emptyMap()
+            val root = runCatching { AppJson.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
+                ?: return emptyMap()
+            return buildMap {
+                root.forEach { (providerId, element) ->
+                    val provider = ProviderType.entries.firstOrNull { it.id == providerId && it != ProviderType.LOCAL }
+                        ?: return@forEach
+                    val arr = element as? JsonArray ?: return@forEach
+                    val rawList = arr.mapNotNull {
+                        (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() }
+                    }.distinct().take(ApiKeyPool.MAX_BACKUP_KEYS_PER_PROVIDER)
+                    if (rawList.isNotEmpty()) {
+                        put(provider, rawList)
+                    }
+                }
+            }
+        }
+
+        private fun decodeFailoverPrioritiesStatic(rawJson: String?): Map<ProviderType, List<String>> {
+            if (rawJson.isNullOrBlank()) return emptyMap()
+            val root = runCatching { AppJson.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
+                ?: return emptyMap()
+            return buildMap {
+                root.forEach { (providerId, element) ->
+                    val provider = ProviderType.entries.firstOrNull { it.id == providerId } ?: return@forEach
+                    val arr = element as? JsonArray ?: return@forEach
+                    val rawList = arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    if (rawList.isNotEmpty()) {
+                        put(provider, ModelDiscoveryService.filterFreeModels(provider, rawList))
+                    }
+                }
+            }
+        }
+
+        private fun defaultBuildConfigKeyStatic(rawValue: String, placeholder: String): String =
+            rawValue.trim()
+                .takeIf {
+                    it.isNotEmpty() &&
+                        it != placeholder &&
+                        it != "dummy" &&
+                        it != "dummy_key" &&
+                        it != "your_api_key_here"
+                }
+                .orEmpty()
     }
 }

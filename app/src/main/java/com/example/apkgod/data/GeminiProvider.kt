@@ -138,7 +138,8 @@ class GeminiProvider(
                 if (candidates == null || candidates.length() == 0) {
                     throw IOException("Gemini API returned no candidates.")
                 }
-                val firstCandidate = candidates.getJSONObject(0)
+                val firstCandidate = candidates.optJSONObject(0)
+                    ?: throw IOException("Gemini API returned an invalid candidate payload.")
                 val finishReason = firstCandidate.optString("finishReason").orEmpty()
                 if (finishReason.isNotBlank() && finishReason != "STOP") {
                     Log.w(TAG, "Gemini ($modelName) finished with reason: $finishReason")

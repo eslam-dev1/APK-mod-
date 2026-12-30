@@ -190,8 +190,17 @@ fun CodeScreen(
     val redoStack = remember(activeFilePath) { mutableStateListOf<TextFieldValue>() }
     var isUndoRedoAction by remember { mutableStateOf(false) }
 
+    val undoLimitForCurrentFile: (Int) -> Int = { length ->
+        val base = DeviceMemoryProfile.editorUndoLimit()
+        when {
+            length > 250_000 -> base.coerceAtMost(5)
+            length > 100_000 -> base.coerceAtMost(10)
+            else -> base
+        }
+    }
+
     val pushUndoSnapshot: (TextFieldValue) -> Unit = { snapshot ->
-        val limit = DeviceMemoryProfile.editorUndoLimit()
+        val limit = undoLimitForCurrentFile(snapshot.text.length)
         while (undoStack.size >= limit) {
             undoStack.removeAt(0)
         }
@@ -206,7 +215,7 @@ fun CodeScreen(
     val handleUndo: () -> Unit = {
         if (undoStack.isNotEmpty()) {
             isUndoRedoAction = true
-            val limit = DeviceMemoryProfile.editorUndoLimit()
+            val limit = undoLimitForCurrentFile(textFieldValue.text.length)
             while (redoStack.size >= limit) {
                 redoStack.removeAt(0)
             }
@@ -284,18 +293,30 @@ fun CodeScreen(
         activeFilePath,
         projectFiles
     ) {
-        CodeAutocompleteEngine.getSuggestions(
-            code = textFieldValue.text,
-            cursor = textFieldValue.selection.end,
-            filePath = activeFilePath,
-            projectFiles = projectFiles
-        )
+        if (textFieldValue.text.length > 120_000) {
+            CodeAutocompleteEngine.detectContext(
+                code = textFieldValue.text.take(4096),
+                cursor = 0,
+                filePath = activeFilePath
+            ) to emptyList()
+        } else {
+            CodeAutocompleteEngine.getSuggestions(
+                code = textFieldValue.text,
+                cursor = textFieldValue.selection.end,
+                filePath = activeFilePath,
+                projectFiles = projectFiles
+            )
+        }
     }
 
     val typedPrefix = remember(textFieldValue.text, textFieldValue.selection, activeContext) {
-        val safeCursor = textFieldValue.selection.end.coerceIn(0, textFieldValue.text.length)
-        val range = CodeAutocompleteEngine.findTokenRange(textFieldValue.text, safeCursor, activeContext)
-        textFieldValue.text.substring(range.first, range.last + 1).trimStart()
+        if (textFieldValue.text.length > 120_000) {
+            ""
+        } else {
+            val safeCursor = textFieldValue.selection.end.coerceIn(0, textFieldValue.text.length)
+            val range = CodeAutocompleteEngine.findTokenRange(textFieldValue.text, safeCursor, activeContext)
+            textFieldValue.text.substring(range.first, range.last + 1).trimStart()
+        }
     }
 
     val mergedSuggestions = remember(aiCompletionState.suggestions, localSuggestions) {

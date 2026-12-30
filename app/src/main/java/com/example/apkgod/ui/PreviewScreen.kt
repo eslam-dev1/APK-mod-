@@ -639,15 +639,35 @@ fun PreviewScreen(
                                         loadTracker.refreshKey = lastAppliedRefreshKey
                                         webView.post {
                                             if (!loadTracker.isDestroyed) {
-                                                runCatching {
+                                                val payload = if (debouncedHtml.length > 1_200_000) {
+                                                    val sizeKb = debouncedHtml.length / 1024
+                                                    viewModel.addConsoleLog(
+                                                        ConsoleLogLevel.WARNING,
+                                                        "Preview payload (${sizeKb} KB) exceeds safe inline WebView limit. Showing summary.",
+                                                        "webview",
+                                                        1
+                                                    )
+                                                    """
+                                                    <!DOCTYPE html>
+                                                    <html lang="en">
+                                                    <body style="margin:0;padding:24px;background:#0f172a;color:#e2e8f0;font-family:sans-serif;">
+                                                      <h3>Project Too Large for Inline Preview</h3>
+                                                      <p style="color:#94a3b8;">The bundled preview is ${sizeKb} KB, which exceeds Android's safe WebView inline limit. Split large assets into separate module files or build the APK directly.</p>
+                                                    </body>
+                                                    </html>
+                                                    """.trimIndent()
+                                                } else {
+                                                    debouncedHtml
+                                                }
+                                                try {
                                                     webView.loadDataWithBaseURL(
                                                         previewBaseUrl,
-                                                        debouncedHtml,
+                                                        payload,
                                                         "text/html",
                                                         "UTF-8",
                                                         null
                                                     )
-                                                }.onFailure { err ->
+                                                } catch (err: Throwable) {
                                                     Log.w("PreviewScreen", "WebView loadDataWithBaseURL failed", err)
                                                     viewModel.markWebViewLoading(false)
                                                 }
@@ -1325,6 +1345,7 @@ private fun isLikelyEmulator(context: Context): Boolean {
 private fun disposeWebViewSafely(webView: WebView?, rendererAlreadyGone: Boolean = false) {
     if (webView == null) return
     runCatching {
+        webView.clearFocus()
         if (!rendererAlreadyGone) {
             webView.onPause()
             webView.stopLoading()

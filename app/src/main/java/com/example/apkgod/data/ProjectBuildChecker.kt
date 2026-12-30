@@ -41,6 +41,8 @@ data class BuildReadinessReport(
  */
 object ProjectBuildChecker {
 
+    private const val MAX_BRACE_CHECK_FILE_CHARS = 250_000
+    private const val MAX_BRACE_WARNINGS = 50
     private val UNESCAPED_AMP_REGEX = Regex("""&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9A-Fa-f]+;)""")
     private val APP_ID_REGEX = Regex("""^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$""")
 
@@ -105,11 +107,16 @@ object ProjectBuildChecker {
             )
         }
 
-        // Check balanced braces in Kotlin/JS source files
-        projectFiles.forEach { (path, content) ->
-            if (path.endsWith(".kt", ignoreCase = true) || path.endsWith(".js", ignoreCase = true)) {
+        // Check balanced braces in Kotlin/JS source files (bounded for huge archives)
+        var braceWarnings = 0
+        for ((path, content) in projectFiles) {
+            if (braceWarnings >= MAX_BRACE_WARNINGS) break
+            if ((path.endsWith(".kt", ignoreCase = true) || path.endsWith(".js", ignoreCase = true)) &&
+                content.length <= MAX_BRACE_CHECK_FILE_CHARS
+            ) {
                 val delta = countBraceDelta(content)
                 if (delta != 0) {
+                    braceWarnings++
                     issues.add(
                         BuildCheckIssue(
                             id = "unbalanced_braces_$path",

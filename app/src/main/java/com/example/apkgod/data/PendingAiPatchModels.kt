@@ -95,6 +95,9 @@ data class WorkspaceCheckpoint(
 object WorkspaceCheckpointManager {
     const val MAX_CHECKPOINTS = 25
 
+    fun maxRetainedChars(): Long =
+        if (DeviceMemoryProfile.isLowRamDevice) 2_000_000L else 6_000_000L
+
     fun record(
         existing: List<WorkspaceCheckpoint>,
         id: Long,
@@ -104,7 +107,8 @@ object WorkspaceCheckpointManager {
         afterFiles: Map<String, String>,
         patch: PendingAiPatch,
         assistantMessageId: String? = null,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        maxTotalChars: Long = maxRetainedChars()
     ): Pair<WorkspaceCheckpoint, List<WorkspaceCheckpoint>> {
         val nextVersion = (existing.maxOfOrNull { it.versionNumber } ?: 0) + 1
         val checkpoint = WorkspaceCheckpoint(
@@ -118,8 +122,20 @@ object WorkspaceCheckpointManager {
             patch = patch,
             assistantMessageId = assistantMessageId
         )
-        val updated = (existing + checkpoint).takeLast(MAX_CHECKPOINTS)
-        return checkpoint to updated
+        val combined = (existing + checkpoint).takeLast(MAX_CHECKPOINTS).toMutableList()
+        var totalChars = combined.sumOf { estimateCheckpointChars(it) }
+        while (combined.size > 1 && totalChars > maxTotalChars) {
+            val evicted = combined.removeAt(0)
+            totalChars -= estimateCheckpointChars(evicted)
+        }
+        return checkpoint to combined
+    }
+
+    private fun estimateCheckpointChars(checkpoint: WorkspaceCheckpoint): Long {
+        var total = 0L
+        checkpoint.beforeFiles.values.forEach { total += it.length }
+        checkpoint.afterFiles.values.forEach { total += it.length }
+        return total
     }
 
     fun findForMessage(

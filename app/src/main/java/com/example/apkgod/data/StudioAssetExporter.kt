@@ -167,9 +167,15 @@ object StudioAssetExporter {
 
     fun normalizeToPngBytes(rawBytes: ByteArray): ByteArray {
         val bitmap = decodeBitmap(rawBytes) ?: return rawBytes
-        return ByteArrayOutputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            out.toByteArray()
+        return try {
+            ByteArrayOutputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
+        } catch (_: OutOfMemoryError) {
+            rawBytes
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 
@@ -184,82 +190,90 @@ object StudioAssetExporter {
         val source = decodeBitmap(rawBytes) ?: return rawBytes
         val outW = if (params.assetType == StudioAssetType.APP_ICON) 1024 else 1080
         val outH = if (params.assetType == StudioAssetType.APP_ICON) 1024 else 1920
-        val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(bitmap)
+        var bitmap: Bitmap? = null
+        return try {
+            val target = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            bitmap = target
+            val canvas = android.graphics.Canvas(target)
 
-        val bgStart = parseHexColorInt(params.backgroundHex, 0xFF0F172A.toInt())
-        val bgEnd = parseHexColorInt(params.backgroundHexEnd, 0xFF312E81.toInt())
-        val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        if (params.useGradientBackground) {
-            bgPaint.shader = android.graphics.LinearGradient(
-                0f, 0f, outW.toFloat(), outH.toFloat(),
-                bgStart, bgEnd, android.graphics.Shader.TileMode.CLAMP
-            )
-        } else {
-            bgPaint.color = bgStart
-        }
-        canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
-
-        val fgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
-        if (params.assetType == StudioAssetType.APP_ICON) {
-            val scale = params.foregroundScale.coerceIn(0.5f, 1.0f)
-            val targetSize = (outW * scale).toInt()
-            val left = (outW - targetSize) / 2
-            val top = (outH - targetSize) / 2
-            val srcRect = android.graphics.Rect(0, 0, source.width, source.height)
-            val dstRect = android.graphics.Rect(left, top, left + targetSize, top + targetSize)
-            canvas.drawBitmap(source, srcRect, dstRect, fgPaint)
-        } else {
-            val srcRatio = source.width.toFloat() / source.height.coerceAtLeast(1).toFloat()
-            val dstRatio = outW.toFloat() / outH.toFloat()
-            val srcRect = if (srcRatio > dstRatio) {
-                val cropW = (source.height * dstRatio).toInt().coerceIn(1, source.width)
-                val x = (source.width - cropW) / 2
-                android.graphics.Rect(x, 0, x + cropW, source.height)
+            val bgStart = parseHexColorInt(params.backgroundHex, 0xFF0F172A.toInt())
+            val bgEnd = parseHexColorInt(params.backgroundHexEnd, 0xFF312E81.toInt())
+            val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            if (params.useGradientBackground) {
+                bgPaint.shader = android.graphics.LinearGradient(
+                    0f, 0f, outW.toFloat(), outH.toFloat(),
+                    bgStart, bgEnd, android.graphics.Shader.TileMode.CLAMP
+                )
             } else {
-                val cropH = (source.width / dstRatio).toInt().coerceIn(1, source.height)
-                val y = (source.height - cropH) / 2
-                android.graphics.Rect(0, y, source.width, y + cropH)
+                bgPaint.color = bgStart
             }
-            val dstRect = android.graphics.Rect(0, 0, outW, outH)
-            canvas.drawBitmap(source, srcRect, dstRect, fgPaint)
+            canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
 
-            if (params.overlayTitle.isNotBlank() || params.overlaySubtitle.isNotBlank()) {
-                val scrimPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = android.graphics.LinearGradient(
-                        0f, outH * 0.55f, 0f, outH.toFloat(),
-                        0x00000000, 0xCC000000.toInt(),
-                        android.graphics.Shader.TileMode.CLAMP
-                    )
+            val fgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+            if (params.assetType == StudioAssetType.APP_ICON) {
+                val scale = params.foregroundScale.coerceIn(0.5f, 1.0f)
+                val targetSize = (outW * scale).toInt()
+                val left = (outW - targetSize) / 2
+                val top = (outH - targetSize) / 2
+                val srcRect = android.graphics.Rect(0, 0, source.width, source.height)
+                val dstRect = android.graphics.Rect(left, top, left + targetSize, top + targetSize)
+                canvas.drawBitmap(source, srcRect, dstRect, fgPaint)
+            } else {
+                val srcRatio = source.width.toFloat() / source.height.coerceAtLeast(1).toFloat()
+                val dstRatio = outW.toFloat() / outH.toFloat()
+                val srcRect = if (srcRatio > dstRatio) {
+                    val cropW = (source.height * dstRatio).toInt().coerceIn(1, source.width)
+                    val x = (source.width - cropW) / 2
+                    android.graphics.Rect(x, 0, x + cropW, source.height)
+                } else {
+                    val cropH = (source.width / dstRatio).toInt().coerceIn(1, source.height)
+                    val y = (source.height - cropH) / 2
+                    android.graphics.Rect(0, y, source.width, y + cropH)
                 }
-                canvas.drawRect(0f, outH * 0.55f, outW.toFloat(), outH.toFloat(), scrimPaint)
+                val dstRect = android.graphics.Rect(0, 0, outW, outH)
+                canvas.drawBitmap(source, srcRect, dstRect, fgPaint)
 
-                if (params.overlayTitle.isNotBlank()) {
-                    val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = 0xFFFFFFFF.toInt()
-                        textSize = 92f
-                        textAlign = android.graphics.Paint.Align.CENTER
-                        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                        setShadowLayer(12f, 0f, 4f, 0x99000000.toInt())
+                if (params.overlayTitle.isNotBlank() || params.overlaySubtitle.isNotBlank()) {
+                    val scrimPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = android.graphics.LinearGradient(
+                            0f, outH * 0.55f, 0f, outH.toFloat(),
+                            0x00000000, 0xCC000000.toInt(),
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
                     }
-                    canvas.drawText(params.overlayTitle.trim(), outW / 2f, outH * 0.78f, titlePaint)
-                }
-                if (params.overlaySubtitle.isNotBlank()) {
-                    val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = 0xFFE2E8F0.toInt()
-                        textSize = 44f
-                        textAlign = android.graphics.Paint.Align.CENTER
-                        setShadowLayer(8f, 0f, 2f, 0x99000000.toInt())
+                    canvas.drawRect(0f, outH * 0.55f, outW.toFloat(), outH.toFloat(), scrimPaint)
+
+                    if (params.overlayTitle.isNotBlank()) {
+                        val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = 0xFFFFFFFF.toInt()
+                            textSize = 92f
+                            textAlign = android.graphics.Paint.Align.CENTER
+                            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                            setShadowLayer(12f, 0f, 4f, 0x99000000.toInt())
+                        }
+                        canvas.drawText(params.overlayTitle.trim(), outW / 2f, outH * 0.78f, titlePaint)
                     }
-                    canvas.drawText(params.overlaySubtitle.trim(), outW / 2f, outH * 0.835f, subPaint)
+                    if (params.overlaySubtitle.isNotBlank()) {
+                        val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = 0xFFE2E8F0.toInt()
+                            textSize = 44f
+                            textAlign = android.graphics.Paint.Align.CENTER
+                            setShadowLayer(8f, 0f, 2f, 0x99000000.toInt())
+                        }
+                        canvas.drawText(params.overlaySubtitle.trim(), outW / 2f, outH * 0.835f, subPaint)
+                    }
                 }
             }
-        }
 
-        return ByteArrayOutputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            bitmap.recycle()
-            out.toByteArray()
+            ByteArrayOutputStream().use { out ->
+                target.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
+        } catch (_: OutOfMemoryError) {
+            rawBytes
+        } finally {
+            bitmap?.let { if (!it.isRecycled) it.recycle() }
+            if (!source.isRecycled) source.recycle()
         }
     }
 

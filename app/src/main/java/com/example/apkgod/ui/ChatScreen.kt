@@ -222,11 +222,7 @@ fun ChatScreen(
                                 viewModel.refreshPreviewNow()
                                 viewModel.selectTab(MainViewModel.TAB_PREVIEW)
                             },
-                            onOpenCode = { viewModel.selectTab(MainViewModel.TAB_CODE) },
-                            onSelectChip = { prompt ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                inputPrompt = prompt
-                            }
+                            onOpenCode = { viewModel.selectTab(MainViewModel.TAB_CODE) }
                         )
                     }
                 }
@@ -432,11 +428,7 @@ fun ChatScreen(
                         viewModel.refreshPreviewNow()
                         viewModel.selectTab(MainViewModel.TAB_PREVIEW)
                     },
-                    onOpenCode = { viewModel.selectTab(MainViewModel.TAB_CODE) },
-                    onSelectChip = { prompt ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        inputPrompt = prompt
-                    }
+                    onOpenCode = { viewModel.selectTab(MainViewModel.TAB_CODE) }
                 )
             }
         }
@@ -868,8 +860,7 @@ private fun QuickActionChipsRow(
     errorCount: Int = 0,
     onFixErrors: () -> Unit = {},
     onOpenPreview: () -> Unit = {},
-    onOpenCode: () -> Unit = {},
-    onSelectChip: (String) -> Unit
+    onOpenCode: () -> Unit = {}
 ) {
     val accent = LocalAppAccentPalette.current
     Row(
@@ -929,17 +920,6 @@ private fun QuickActionChipsRow(
             onClick = onOpenCode,
             tag = "quick_action_code"
         )
-
-        QUICK_ACTION_CHIPS.forEach { chip ->
-            ActionPillChip(
-                label = chip.title,
-                icon = chip.icon,
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                enabled = enabled,
-                onClick = { onSelectChip(chip.prompt) },
-                tag = "quick_action_chip_${chip.title.lowercase().replace(" ", "_")}"
-            )
-        }
     }
 }
 
@@ -1277,30 +1257,6 @@ private fun ProjectArtifactCard(
         }
     }
 }
-
-data class QuickActionChipData(
-    val title: String,
-    val prompt: String,
-    val icon: ImageVector
-)
-
-val QUICK_ACTION_CHIPS: List<QuickActionChipData> = listOf(
-    QuickActionChipData(
-        title = "Explain code",
-        prompt = "Please explain the current code implementation, structure, and architecture of this project in detail.",
-        icon = Icons.Default.Code
-    ),
-    QuickActionChipData(
-        title = "Find bugs",
-        prompt = "Review the current project files carefully to identify any potential bugs, edge cases, nullability issues, or syntax errors.",
-        icon = Icons.Default.Warning
-    ),
-    QuickActionChipData(
-        title = "Refactor",
-        prompt = "Suggest and apply clean-code refactoring improvements, performance optimizations, and better structuring to the current codebase.",
-        icon = Icons.Default.Build
-    )
-)
 
 @Composable
 private fun CodeSnippetGeneratorDialog(

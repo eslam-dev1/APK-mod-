@@ -199,11 +199,20 @@ fun SettingsScreen(
         }
     }
 
-    // Flush any uncommitted text draft immediately when leaving Settings
+    // Flush any uncommitted text draft immediately when leaving Settings or backgrounding the app
     val latestPendingFlag by rememberUpdatedState(hasPendingTextDraft)
     val latestDraftBuilder by rememberUpdatedState({ buildDraftSettings() })
-    DisposableEffect(Unit) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && latestPendingFlag) {
+                hasPendingTextDraft = false
+                latestOnSave(latestDraftBuilder())
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             if (latestPendingFlag) {
                 latestOnSave(latestDraftBuilder())
             }

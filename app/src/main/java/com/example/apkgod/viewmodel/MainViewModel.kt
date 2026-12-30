@@ -65,6 +65,10 @@ import com.example.apkgod.data.ProjectZipImporter
 import com.example.apkgod.ui.ImportSheetMode
 import com.example.apkgod.ui.SplitAxisMode
 import com.example.apkgod.ui.SplitWorkspaceMath
+import com.example.apkgod.ui.TaskLogEntry
+import com.example.apkgod.ui.TaskLogLevel
+import com.example.apkgod.ui.TaskPhase
+import com.example.apkgod.ui.TaskProgressUiState
 import com.example.apkgod.data.LocalInferenceTelemetry
 import com.example.apkgod.data.LocalLlamaManager
 import com.example.apkgod.data.LocalLlamaProvider
@@ -326,6 +330,7 @@ class MainViewModel(
     private val modelCacheStore = ModelCacheStore(application.applicationContext)
     private val chatRepository = ChatRepository(AppDatabase.getInstance(application).chatDao())
 
+    private val hasUserMutatedSettings = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _aiSettings = MutableStateFlow(settingsRepository.loadInitialDefaults())
     val aiSettings: StateFlow<AiSettings> = _aiSettings.asStateFlow()
 
@@ -913,6 +918,13 @@ class MainViewModel(
 
     private val _lastImportReport = MutableStateFlow<ImportedProjectReport?>(null)
     val lastImportReport: StateFlow<ImportedProjectReport?> = _lastImportReport.asStateFlow()
+
+    private val _importProgress = MutableStateFlow<TaskProgressUiState?>(null)
+    val importProgress: StateFlow<TaskProgressUiState?> = _importProgress.asStateFlow()
+
+    private var importJob: Job? = null
+    private val importLogSeq = java.util.concurrent.atomic.AtomicLong(1L)
+    private val importCancelledFlag = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val _showCompilerLogAutoFixDialog = MutableStateFlow(false)
     val showCompilerLogAutoFixDialog: StateFlow<Boolean> = _showCompilerLogAutoFixDialog.asStateFlow()
@@ -2861,11 +2873,9 @@ class MainViewModel(
         if (_aiSettings.value.autoSaveEnabled) {
             val sid = _currentSessionId.value
             val snapshot = _projectFiles.value
-            viewModelScope.launch(Dispatchers.IO) {
-                persistProjectFilesToInternalStorage(sid, snapshot)
-            }
             filePersistJob = viewModelScope.launch {
                 delay(PREVIEW_DEBOUNCE_MS)
+                persistSingleProjectFileToInternalStorage(sid, path, newContent)
                 if (sid != null) {
                     syncSessionMetadataAndFilesToCloud(sid, snapshot)
                 }
@@ -3296,6 +3306,44 @@ class MainViewModel(
     fun clearImportReport() {
         _lastImportReport.value = null
         _importError.value = null
+        if (_importProgress.value?.isActive != true) {
+            _importProgress.value = null
+        }
+    }
+
+    fun clearImportProgress() {
+        if (_importProgress.value?.isActive != true) {
+            _importProgress.value = null
+        }
+    }
+
+    fun cancelProjectImport() {
+        if (!_isImportingProject.value && _importProgress.value?.isActive != true) return
+        importCancelledFlag.set(true)
+        importJob?.cancel()
+        _isImportingProject.value = false
+        val current = _importProgress.value
+        val logEntry = TaskLogEntry(
+            id = importLogSeq.getAndIncrement(),
+            timestampMs = System.currentTimeMillis(),
+            level = TaskLogLevel.WARNING,
+            tag = "CANCEL",
+            message = "Import cancelled by user."
+        )
+        _importProgress.value = current?.copy(
+            phase = TaskPhase.CANCELLED,
+            currentItem = "Cancelled",
+            isCancelable = false,
+            errorMessage = "Extraction stopped before completion.",
+            logs = (current.logs + logEntry).takeLast(120)
+        )
+        addTerminalLog(
+            type = TerminalLogType.SYSTEM,
+            level = ConsoleLogLevel.WARNING,
+            tag = "IMPORT",
+            message = "Project import cancelled by user."
+        )
+        showToast("Import cancelled")
     }
 
     fun applyProjectQuickFix(updater: (Map<String, String>) -> Map<String, String>) {
@@ -3403,42 +3451,60 @@ class MainViewModel(
             }.toMap()
         }
         viewModelScope.launch {
-            val savedUsageJson = runCatching { settingsRepository.getApiUsageJson() }.getOrNull()
-            ApiUsageRegistry.attachPersistence(savedUsageJson) { jsonPayload ->
-                viewModelScope.launch(Dispatchers.IO) {
-                    runCatching { settingsRepository.saveApiUsageJson(jsonPayload) }
+            try {
+                val savedUsageJson = runCatching { settingsRepository.getApiUsageJson() }.getOrNull()
+                ApiUsageRegistry.attachPersistence(savedUsageJson) { jsonPayload ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching { settingsRepository.saveApiUsageJson(jsonPayload) }
+                    }
                 }
-            }
 
-            val loadedSettings = settingsRepository.getSettings()
-            val safeModel = resolveFreeModel(loadedSettings.selectedProvider, loadedSettings.modelName)
-            val normalizedSettings = if (safeModel != loadedSettings.modelName) {
-                loadedSettings.copy(modelName = safeModel).also {
-                    settingsRepository.saveSettings(it)
+                val loadedSettings = runCatching { settingsRepository.getSettings() }
+                    .getOrElse { err ->
+                        Log.e("MainViewModel", "Failed to load settings on startup, using defaults", err)
+                        settingsRepository.loadInitialDefaults()
+                    }
+                val safeModel = resolveFreeModel(loadedSettings.selectedProvider, loadedSettings.modelName)
+                val normalizedSettings = if (safeModel != loadedSettings.modelName) {
+                    loadedSettings.copy(modelName = safeModel).also {
+                        if (!hasUserMutatedSettings.get()) {
+                            runCatching { settingsRepository.saveSettings(it) }
+                        }
+                    }
+                } else {
+                    loadedSettings
                 }
-            } else {
-                loadedSettings
-            }
-            _aiSettings.value = normalizedSettings
-            val effectiveLowRam = DeviceMemoryProfile.setUserOverride(normalizedSettings.lowRamMode)
-            CodeSyntaxHighlighter.configureMemoryLimits(
-                maxChars = DeviceMemoryProfile.syntaxHighlightMaxChars(effectiveLowRam),
-                cacheEntries = DeviceMemoryProfile.syntaxCacheEntries(effectiveLowRam)
-            )
-            _signingProguardConfig.value = runCatching {
-                settingsRepository.getSigningProguardConfig()
-            }.getOrDefault(SigningProguardConfig())
-            refreshModelsIfStale(normalizedSettings.selectedProvider, overrideSettings = normalizedSettings)
+                if (!hasUserMutatedSettings.get()) {
+                    _aiSettings.value = normalizedSettings
+                }
+                val effectiveSettings = _aiSettings.value
+                val effectiveLowRam = DeviceMemoryProfile.setUserOverride(effectiveSettings.lowRamMode)
+                CodeSyntaxHighlighter.configureMemoryLimits(
+                    maxChars = DeviceMemoryProfile.syntaxHighlightMaxChars(effectiveLowRam),
+                    cacheEntries = DeviceMemoryProfile.syntaxCacheEntries(effectiveLowRam)
+                )
+                _signingProguardConfig.value = runCatching {
+                    settingsRepository.getSigningProguardConfig()
+                }.getOrDefault(SigningProguardConfig())
+                runCatching {
+                    refreshModelsIfStale(effectiveSettings.selectedProvider, overrideSettings = effectiveSettings)
+                }
 
-            val latest = chatRepository.getLatestSession()
-            if (latest != null) {
-                _currentSessionId.value = latest.id
-                restoreLatestHtmlFromSession(latest.id)
-                syncSessionMetadataAndFilesToCloud(latest.id, _projectFiles.value, explicitTitle = latest.title)
-            } else {
-                createInitialSession()
+                val latest = chatRepository.getLatestSession()
+                if (latest != null) {
+                    _currentSessionId.value = latest.id
+                    runCatching { restoreLatestHtmlFromSession(latest.id) }
+                    runCatching { syncSessionMetadataAndFilesToCloud(latest.id, _projectFiles.value, explicitTitle = latest.title) }
+                } else {
+                    createInitialSession()
+                }
+                runCatching { restoreLatestCompiledApkFromDisk() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e("MainViewModel", "Startup initialization recovered from error", t)
+                showToast("Recovered from a startup storage error.")
             }
-            restoreLatestCompiledApkFromDisk()
         }
 
         refreshLocalModels()
@@ -3487,13 +3553,39 @@ class MainViewModel(
         }
     }
 
+    private suspend fun persistSingleProjectFileToInternalStorage(
+        sessionId: Long?,
+        rawPath: String,
+        content: String
+    ) = withContext(Dispatchers.IO) {
+        if (sessionId == null) return@withContext
+        runCatching {
+            val dir = sessionProjectDir(sessionId)
+            if (!dir.exists()) dir.mkdirs()
+            val baseCanonical = dir.canonicalFile
+            val relPath = rawPath.trimStart('/').replace('\\', '/').ifBlank { "index.html" }
+            val target = File(dir, relPath).canonicalFile
+            if (!target.path.startsWith(baseCanonical.path + File.separator)) return@withContext
+            target.parentFile?.mkdirs()
+            target.writeText(content)
+        }
+    }
+
     private suspend fun loadProjectFilesFromInternalStorage(sessionId: Long): Map<String, String>? =
         withContext(Dispatchers.IO) {
             runCatching {
                 val dir = sessionProjectDir(sessionId)
                 if (!dir.exists() || !dir.isDirectory) return@runCatching null
-                val files = dir.walkTopDown().filter { it.isFile }.toList()
+                val lowRam = DeviceMemoryProfile.isLowRamDevice
+                val maxFiles = if (lowRam) 180 else 350
+                val maxFileBytes = 512L * 1024L
+                val maxTotalBytes = if (lowRam) 8L * 1024L * 1024L else 16L * 1024L * 1024L
+                val files = dir.walkTopDown()
+                    .filter { it.isFile && it.length() <= maxFileBytes }
+                    .take(maxFiles)
+                    .toList()
                 if (files.isEmpty()) return@runCatching null
+                var totalBytes = 0L
                 linkedMapOf<String, String>().apply {
                     files.sortedBy {
                         val rel = it.relativeTo(dir).invariantSeparatorsPath
@@ -3506,7 +3598,11 @@ class MainViewModel(
                             else -> 5
                         }
                     }.forEach { file ->
-                        put(file.relativeTo(dir).invariantSeparatorsPath, file.readText())
+                        val size = file.length()
+                        if (totalBytes + size > maxTotalBytes) return@forEach
+                        val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
+                        put(file.relativeTo(dir).invariantSeparatorsPath, text)
+                        totalBytes += size
                     }
                 }
             }.getOrNull()
@@ -3519,7 +3615,7 @@ class MainViewModel(
         } else {
             "multi-file web or Native Android app"
         }
-        val welcomeContent = "Welcome to Ai ApkBuild! Pick a prompt template below or describe the $targetLabel you want to build."
+        val welcomeContent = "Welcome to Ai ApkBuild! Describe the $targetLabel you want to build, or pick prompt templates in Settings."
         val welcomeMsgId = chatRepository.saveMessage(
             sessionId = newId,
             role = "assistant",
@@ -3529,6 +3625,7 @@ class MainViewModel(
         _pendingAiPatch.value = null
         _inspectedDiffPatch.value = null
         _checkpoints.value = emptyList()
+        _lastImportReport.value = null
         applyProjectFiles(emptyMap(), persist = false)
         syncSessionMetadataAndFilesToCloud(newId, emptyMap(), explicitTitle = "New Chat")
         syncMessageToCloud(newId, welcomeMsgId, "assistant", welcomeContent)
@@ -3560,8 +3657,31 @@ class MainViewModel(
             if (currentPreviewEntry != null && !files.containsKey(currentPreviewEntry)) {
                 _selectedPreviewHtmlPath.value = null
             }
-            runStaticDiagnosticsSync(files, clearRuntime = true)
-            _previewHtml.value = combineProjectFiles(files)
+            val totalChars = files.values.sumOf { it.length }
+            if (files.size > 12 || totalChars > 120_000) {
+                isCompilingFlag = true
+                refreshCompilationSnapshot()
+                diagnosticsDebounceJob = viewModelScope.launch {
+                    val startedNs = System.nanoTime()
+                    val (analyzed, bundledHtml) = withContext(Dispatchers.Default) {
+                        val diags = runCatching { CodeDiagnosticsEngine.analyzeProject(files) }.getOrElse { emptyList() }
+                        val html = combineProjectFiles(files)
+                        diags to html
+                    }
+                    if (_projectFiles.value === files) {
+                        _staticDiagnostics.value = analyzed
+                        _runtimeDiagnostics.value = emptyList()
+                        lastCompileDurationMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                        lastCompiledAtMs = System.currentTimeMillis()
+                        isCompilingFlag = false
+                        _previewHtml.value = bundledHtml
+                        refreshCompilationSnapshot()
+                    }
+                }
+            } else {
+                runStaticDiagnosticsSync(files, clearRuntime = true)
+                _previewHtml.value = combineProjectFiles(files)
+            }
         }
         if (persist) {
             val sid = _currentSessionId.value
@@ -3588,6 +3708,7 @@ class MainViewModel(
     }
 
     fun updateSettings(newSettings: AiSettings) {
+        hasUserMutatedSettings.set(true)
         val previous = _aiSettings.value
         val safeModel = resolveFreeModel(newSettings.selectedProvider, newSettings.modelName)
         val sanitizedSettings = if (safeModel != newSettings.modelName) {
@@ -3622,6 +3743,7 @@ class MainViewModel(
     fun selectModelManual(modelId: String, provider: ProviderType = _aiSettings.value.selectedProvider) {
         val clean = modelId.trim().removePrefix("models/")
         if (clean.isEmpty()) return
+        hasUserMutatedSettings.set(true)
         val chosenModel = if (ModelDiscoveryService.isFreeModel(provider, clean)) {
             clean
         } else {
@@ -3641,6 +3763,7 @@ class MainViewModel(
     }
 
     fun updateFailoverPriorities(provider: ProviderType, sequence: List<String>) {
+        hasUserMutatedSettings.set(true)
         val clean = ModelDiscoveryService.filterFreeModels(provider, sequence)
         val updatedMap = _aiSettings.value.failoverPriorities + (provider to clean)
         val updated = _aiSettings.value.copy(failoverPriorities = updatedMap)
@@ -3651,6 +3774,7 @@ class MainViewModel(
     }
 
     fun enableAutoModelSelection(provider: ProviderType = _aiSettings.value.selectedProvider) {
+        hasUserMutatedSettings.set(true)
         val bestCached = _detectedModels.value[provider]
             ?.takeIf { ModelDiscoveryService.isFreeModel(provider, it) }
             ?: _discoveredModels.value[provider]?.let { ModelDiscoveryService.selectBestModel(provider, it) }
@@ -4242,8 +4366,13 @@ class MainViewModel(
                 if (responseText.isNotBlank()) {
                     lastFailedPrompt = null
                     _aiState.value = AiUiState.Success(responseText)
-                    val assistantMsgId = chatRepository.saveMessage(sessionId = sessionId, role = "assistant", content = responseText)
-                    syncMessageToCloud(sessionId, assistantMsgId, "assistant", responseText)
+                    val safeMessageForDb = if (responseText.length > 450_000) {
+                        responseText.take(450_000) + "\n\n... [Transcript truncated in history to stay within Android SQLite row limit; extracted project files are saved on disk.]"
+                    } else {
+                        responseText
+                    }
+                    val assistantMsgId = chatRepository.saveMessage(sessionId = sessionId, role = "assistant", content = safeMessageForDb)
+                    syncMessageToCloud(sessionId, assistantMsgId, "assistant", safeMessageForDb)
                     val extractedPayload = ProjectFileExtractor.extractDetailed(
                         response = responseText,
                         preferNativeAndroid = effectiveTargetType == ProjectTargetType.NATIVE_ANDROID
@@ -4923,23 +5052,113 @@ class MainViewModel(
         inputStream: java.io.InputStream,
         fileNameHint: String? = null
     ) {
+        importJob?.cancel()
+        importCancelledFlag.set(false)
         _isImportingProject.value = true
         _importError.value = null
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val displayTitle = fileNameHint?.takeIf { it.isNotBlank() } ?: "ZIP Archive"
+        val startMs = System.currentTimeMillis()
+        val taskLogs = ArrayDeque<TaskLogEntry>(120)
+        fun pushLog(level: TaskLogLevel, tag: String, message: String) {
+            synchronized(taskLogs) {
+                if (taskLogs.size >= 120) taskLogs.removeFirst()
+                taskLogs.addLast(
+                    TaskLogEntry(
+                        id = importLogSeq.getAndIncrement(),
+                        timestampMs = System.currentTimeMillis(),
+                        level = level,
+                        tag = tag,
+                        message = message
+                    )
+                )
+            }
+        }
+        fun snapshotLogs(): List<TaskLogEntry> = synchronized(taskLogs) { taskLogs.toList() }
+        pushLog(TaskLogLevel.INFO, "ZIP", "Opening $displayTitle...")
+        _importProgress.value = TaskProgressUiState(
+            title = "Extracting $displayTitle",
+            subtitle = "Scanning archive entries safely",
+            phase = TaskPhase.EXTRACTING,
+            progress = 0f,
+            currentItem = "Reading archive header...",
+            elapsedMs = 0L,
+            isCancelable = true,
+            logs = snapshotLogs()
+        )
+
+        importJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val activeJob = coroutineContext[Job]
+            var lastEmitMs = 0L
             try {
-                val report = ProjectZipImporter.importZipStream(
-                    inputStream = inputStream,
-                    fileNameHint = fileNameHint,
-                    fromGitHub = false
+                val report = inputStream.use { stream ->
+                    ProjectZipImporter.importZipStream(
+                        inputStream = stream,
+                        fileNameHint = fileNameHint,
+                        fromGitHub = false,
+                        isCancelled = { importCancelledFlag.get() || activeJob?.isActive == false },
+                        onProgress = { ev ->
+                            ev.logMessage?.let { msg ->
+                                pushLog(
+                                    level = if (ev.isWarning) TaskLogLevel.WARNING else TaskLogLevel.INFO,
+                                    tag = if (ev.isWarning) "SKIP" else "FILE",
+                                    message = msg
+                                )
+                            }
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 80L || ev.logMessage != null && ev.importedCount <= 5) {
+                                lastEmitMs = now
+                                val ratio = if (ev.maxTotalBytes > 0L) {
+                                    (ev.totalDecodedBytes.toFloat() / ev.maxTotalBytes.toFloat()).coerceIn(0f, 0.95f)
+                                } else {
+                                    null
+                                }
+                                _importProgress.value = TaskProgressUiState(
+                                    title = "Extracting $displayTitle",
+                                    subtitle = "Scanning archive entries safely",
+                                    phase = TaskPhase.EXTRACTING,
+                                    progress = ratio,
+                                    currentItem = ev.currentEntry,
+                                    completedCount = ev.importedCount,
+                                    skippedCount = ev.totalSkippedCount,
+                                    bytesProcessed = ev.totalDecodedBytes,
+                                    totalBytes = ev.maxTotalBytes,
+                                    elapsedMs = now - startMs,
+                                    isCancelable = true,
+                                    logs = snapshotLogs()
+                                )
+                            }
+                        }
+                    )
+                }
+                pushLog(
+                    TaskLogLevel.INFO,
+                    "CHECK",
+                    "Analyzed ${report.importedCount} file(s): ${report.readinessReport.errorCount} error(s), ${report.readinessReport.warningCount} warning(s)."
                 )
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     _isImportingProject.value = false
                     if (report.files.isNotEmpty()) {
                         applyProjectFiles(report.files)
                         setProjectTargetType(report.targetType)
-                        runStaticDiagnosticsSync(report.files, clearRuntime = true, logSummary = false)
                         _lastImportReport.value = report
                         val rootNote = report.strippedRootFolder?.let { " (unwrapped $it/)" }.orEmpty()
+                        pushLog(
+                            TaskLogLevel.SUCCESS,
+                            "DONE",
+                            "Imported ${report.importedCount} files from ${report.source.label}$rootNote."
+                        )
+                        _importProgress.value = TaskProgressUiState(
+                            title = report.projectName,
+                            subtitle = "${report.source.label} • ${report.targetType.displayName}",
+                            phase = TaskPhase.COMPLETED,
+                            progress = 1f,
+                            currentItem = "${report.importedCount} files ready",
+                            completedCount = report.importedCount,
+                            skippedCount = report.totalSkippedCount,
+                            elapsedMs = System.currentTimeMillis() - startMs,
+                            isCancelable = false,
+                            logs = taskLogs.toList()
+                        )
                         addTerminalLog(
                             type = TerminalLogType.SYSTEM,
                             level = ConsoleLogLevel.LOG,
@@ -4953,19 +5172,54 @@ class MainViewModel(
                     } else {
                         val msg = "No valid text/code files found in ZIP archive."
                         _importError.value = msg
+                        pushLog(TaskLogLevel.ERROR, "ERR", msg)
+                        _importProgress.value = TaskProgressUiState(
+                            title = "Extraction Failed",
+                            subtitle = displayTitle,
+                            phase = TaskPhase.FAILED,
+                            progress = 0f,
+                            currentItem = msg,
+                            skippedCount = report.totalSkippedCount,
+                            elapsedMs = System.currentTimeMillis() - startMs,
+                            isCancelable = false,
+                            errorMessage = msg,
+                            logs = taskLogs.toList()
+                        )
                         showToast(msg)
                     }
                 }
-            } catch (e: Exception) {
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                if (!importCancelledFlag.get()) {
+                    importCancelledFlag.set(true)
+                    _isImportingProject.value = false
+                }
+                throw ce
+            } catch (t: Throwable) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     _isImportingProject.value = false
-                    val msg = "Import failed: ${e.message ?: "invalid ZIP archive"}"
+                    val msg = if (t is OutOfMemoryError) {
+                        "Import stopped: archive is too large for available memory."
+                    } else {
+                        "Import failed: ${t.message ?: "invalid ZIP archive"}"
+                    }
                     _importError.value = msg
+                    pushLog(TaskLogLevel.ERROR, "ERR", msg)
+                    _importProgress.value = TaskProgressUiState(
+                        title = "Extraction Failed",
+                        subtitle = displayTitle,
+                        phase = TaskPhase.FAILED,
+                        progress = 0f,
+                        currentItem = "Failed",
+                        elapsedMs = System.currentTimeMillis() - startMs,
+                        isCancelable = false,
+                        errorMessage = msg,
+                        logs = taskLogs.toList()
+                    )
                     addTerminalLog(
                         type = TerminalLogType.ERROR,
                         level = ConsoleLogLevel.ERROR,
                         tag = "IMPORT",
-                        message = "Failed to import ZIP archive: ${e.message}"
+                        message = "Failed to import ZIP archive: ${t.message ?: t.javaClass.simpleName}"
                     )
                     showToast(msg)
                 }
@@ -4974,84 +5228,274 @@ class MainViewModel(
     }
 
     fun importGitHubRepo(repoUrl: String) {
+        importJob?.cancel()
+        importCancelledFlag.set(false)
         _isImportingProject.value = true
         _importError.value = null
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val repoHint = repoUrl.trim().substringAfterLast('/').removeSuffix(".git").ifBlank { "GitHub Repo" }
+        val startMs = System.currentTimeMillis()
+        val taskLogs = ArrayDeque<TaskLogEntry>(120)
+        fun pushLog(level: TaskLogLevel, tag: String, message: String) {
+            if (taskLogs.size >= 120) taskLogs.removeFirst()
+            taskLogs.addLast(
+                TaskLogEntry(
+                    id = importLogSeq.getAndIncrement(),
+                    timestampMs = System.currentTimeMillis(),
+                    level = level,
+                    tag = tag,
+                    message = message
+                )
+            )
+        }
+        pushLog(TaskLogLevel.INFO, "NET", "Resolving archive URLs for $repoHint...")
+        _importProgress.value = TaskProgressUiState(
+            title = "Fetching $repoHint",
+            subtitle = "GitHub Archive",
+            phase = TaskPhase.DOWNLOADING,
+            progress = null,
+            currentItem = "Connecting to GitHub...",
+            elapsedMs = 0L,
+            isCancelable = true,
+            logs = taskLogs.toList()
+        )
+
+        importJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var lastEmitMs = 0L
             try {
                 val zipUrls = ProjectZipImporter.normalizeGitHubArchiveUrls(repoUrl)
                 val client = okhttp3.OkHttpClient()
 
-                var successBytes: ByteArray? = null
-                for (url in zipUrls) {
+                val maxDownloadBytes = if (DeviceMemoryProfile.isLowRamDevice) {
+                    16L * 1024L * 1024L
+                } else {
+                    32L * 1024L * 1024L
+                }
+                val tempZip = File.createTempFile("github_import_", ".zip", getApplication<Application>().cacheDir)
+                var downloadedBytes = 0L
+                try {
+                    var downloaded = false
+                    for (url in zipUrls) {
+                        if (importCancelledFlag.get()) {
+                            throw kotlinx.coroutines.CancellationException("Import cancelled by user.")
+                        }
+                        pushLog(TaskLogLevel.INFO, "GET", url)
+                        _importProgress.value = _importProgress.value?.copy(
+                            currentItem = url.substringAfterLast('/'),
+                            elapsedMs = System.currentTimeMillis() - startMs,
+                            logs = taskLogs.toList()
+                        )
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            addTerminalLog(
+                                type = TerminalLogType.NETWORK,
+                                level = ConsoleLogLevel.LOG,
+                                tag = "GITHUB",
+                                message = "GET $url",
+                                source = "github_import"
+                            )
+                        }
+                        val request = okhttp3.Request.Builder().url(url).build()
+                        try {
+                            client.newCall(request).execute().use { response ->
+                                val body = response.body
+                                if (response.isSuccessful && body != null) {
+                                    val declaredLength = body.contentLength()
+                                    if (declaredLength > maxDownloadBytes) {
+                                        throw java.io.IOException("Repository archive (${declaredLength / (1024 * 1024)} MB) exceeds safe import limit (${maxDownloadBytes / (1024 * 1024)} MB).")
+                                    }
+                                    var totalRead = 0L
+                                    body.byteStream().use { input ->
+                                        java.io.FileOutputStream(tempZip).use { output ->
+                                            val buf = ByteArray(16 * 1024)
+                                            while (true) {
+                                                if (importCancelledFlag.get()) {
+                                                    throw kotlinx.coroutines.CancellationException("Import cancelled by user.")
+                                                }
+                                                val read = input.read(buf)
+                                                if (read <= 0) break
+                                                totalRead += read
+                                                if (totalRead > maxDownloadBytes) {
+                                                    throw java.io.IOException("Repository archive exceeded safe import limit (${maxDownloadBytes / (1024 * 1024)} MB).")
+                                                }
+                                                output.write(buf, 0, read)
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastEmitMs >= 100L) {
+                                                    lastEmitMs = now
+                                                    val dlRatio = if (declaredLength > 0L) {
+                                                        (totalRead.toFloat() / declaredLength.toFloat()).coerceIn(0f, 1f) * 0.5f
+                                                    } else {
+                                                        null
+                                                    }
+                                                    _importProgress.value = TaskProgressUiState(
+                                                        title = "Fetching $repoHint",
+                                                        subtitle = "Downloading GitHub ZIP",
+                                                        phase = TaskPhase.DOWNLOADING,
+                                                        progress = dlRatio,
+                                                        currentItem = "Downloading ${url.substringAfterLast('/')}",
+                                                        bytesProcessed = totalRead,
+                                                        totalBytes = if (declaredLength > 0L) declaredLength else 0L,
+                                                        elapsedMs = now - startMs,
+                                                        isCancelable = true,
+                                                        logs = taskLogs.toList()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (totalRead > 0L) {
+                                        downloadedBytes = totalRead
+                                        downloaded = true
+                                        break
+                                    }
+                                }
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (ioe: java.io.IOException) {
+                            if (ioe.message?.contains("exceeds safe import limit") == true ||
+                                ioe.message?.contains("exceeded safe import limit") == true
+                            ) {
+                                throw ioe
+                            }
+                            pushLog(TaskLogLevel.WARNING, "RETRY", "Branch archive unavailable: ${url.substringAfterLast('/')}")
+                        } catch (_: Exception) {}
+                    }
+
+                    if (!downloaded) {
+                        throw java.io.IOException("Could not download GitHub repository ZIP from main, master, or dev branch.")
+                    }
+                    pushLog(TaskLogLevel.SUCCESS, "NET", "Downloaded ${downloadedBytes / 1024} KB archive.")
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         addTerminalLog(
                             type = TerminalLogType.NETWORK,
                             level = ConsoleLogLevel.LOG,
                             tag = "GITHUB",
-                            message = "GET $url",
+                            message = "Downloaded ${downloadedBytes / 1024} KB archive",
                             source = "github_import"
                         )
                     }
-                    val request = okhttp3.Request.Builder().url(url).build()
-                    try {
-                        client.newCall(request).execute().use { response ->
-                            if (response.isSuccessful) {
-                                val candidate = response.body?.bytes()
-                                if (candidate != null && candidate.isNotEmpty()) {
-                                    successBytes = candidate
-                                    break
+
+                    val report = java.io.FileInputStream(tempZip).use { fis ->
+                        ProjectZipImporter.importZipStream(
+                            inputStream = fis,
+                            fileNameHint = repoHint,
+                            fromGitHub = true,
+                            isCancelled = { importCancelledFlag.get() },
+                            onProgress = { ev ->
+                                ev.logMessage?.let { msg ->
+                                    pushLog(
+                                        level = if (ev.isWarning) TaskLogLevel.WARNING else TaskLogLevel.INFO,
+                                        tag = if (ev.isWarning) "SKIP" else "FILE",
+                                        message = msg
+                                    )
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= 80L || ev.logMessage != null && ev.importedCount <= 5) {
+                                    lastEmitMs = now
+                                    val extractRatio = if (ev.maxTotalBytes > 0L) {
+                                        0.5f + (ev.totalDecodedBytes.toFloat() / ev.maxTotalBytes.toFloat()).coerceIn(0f, 0.48f)
+                                    } else {
+                                        0.6f
+                                    }
+                                    _importProgress.value = TaskProgressUiState(
+                                        title = "Extracting $repoHint",
+                                        subtitle = "GitHub Archive",
+                                        phase = TaskPhase.EXTRACTING,
+                                        progress = extractRatio,
+                                        currentItem = ev.currentEntry,
+                                        completedCount = ev.importedCount,
+                                        skippedCount = ev.totalSkippedCount,
+                                        bytesProcessed = ev.totalDecodedBytes,
+                                        totalBytes = ev.maxTotalBytes,
+                                        elapsedMs = now - startMs,
+                                        isCancelable = true,
+                                        logs = taskLogs.toList()
+                                    )
                                 }
                             }
-                        }
-                    } catch (_: Exception) {}
-                }
-
-                val bytes = successBytes
-                    ?: throw java.io.IOException("Could not download GitHub repository ZIP from main, master, or dev branch.")
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    addTerminalLog(
-                        type = TerminalLogType.NETWORK,
-                        level = ConsoleLogLevel.LOG,
-                        tag = "GITHUB",
-                        message = "Downloaded ${bytes.size / 1024} KB archive",
-                        source = "github_import"
-                    )
-                }
-
-                val report = ProjectZipImporter.importZipBytes(
-                    zipBytes = bytes,
-                    fileNameHint = repoUrl.substringAfterLast('/').removeSuffix(".git"),
-                    fromGitHub = true
-                )
-
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    _isImportingProject.value = false
-                    if (report.files.isNotEmpty()) {
-                        applyProjectFiles(report.files)
-                        setProjectTargetType(report.targetType)
-                        runStaticDiagnosticsSync(report.files, clearRuntime = true, logSummary = false)
-                        _lastImportReport.value = report
-                        addTerminalLog(
-                            type = TerminalLogType.SYSTEM,
-                            level = ConsoleLogLevel.LOG,
-                            tag = "GITHUB",
-                            message = "Imported ${report.importedCount} files (${report.targetType.displayName}) from GitHub — ${report.readinessReport.errorCount} error(s), ${report.readinessReport.warningCount} warning(s)."
                         )
-                        showToast("Imported ${report.importedCount} files from GitHub!")
-                        if (!_showProjectImportSheet.value) {
-                            _showProjectImportSheet.value = true
-                        }
-                    } else {
-                        val msg = "No code files found in GitHub repository archive."
-                        _importError.value = msg
-                        showToast(msg)
                     }
+
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        _isImportingProject.value = false
+                        if (report.files.isNotEmpty()) {
+                            applyProjectFiles(report.files)
+                            setProjectTargetType(report.targetType)
+                            _lastImportReport.value = report
+                            pushLog(
+                                TaskLogLevel.SUCCESS,
+                                "DONE",
+                                "Imported ${report.importedCount} files (${report.targetType.displayName}) from GitHub."
+                            )
+                            _importProgress.value = TaskProgressUiState(
+                                title = report.projectName,
+                                subtitle = "GitHub • ${report.targetType.displayName}",
+                                phase = TaskPhase.COMPLETED,
+                                progress = 1f,
+                                currentItem = "${report.importedCount} files ready",
+                                completedCount = report.importedCount,
+                                skippedCount = report.totalSkippedCount,
+                                elapsedMs = System.currentTimeMillis() - startMs,
+                                isCancelable = false,
+                                logs = taskLogs.toList()
+                            )
+                            addTerminalLog(
+                                type = TerminalLogType.SYSTEM,
+                                level = ConsoleLogLevel.LOG,
+                                tag = "GITHUB",
+                                message = "Imported ${report.importedCount} files (${report.targetType.displayName}) from GitHub — ${report.readinessReport.errorCount} error(s), ${report.readinessReport.warningCount} warning(s)."
+                            )
+                            showToast("Imported ${report.importedCount} files from GitHub!")
+                            if (!_showProjectImportSheet.value) {
+                                _showProjectImportSheet.value = true
+                            }
+                        } else {
+                            val msg = "No code files found in GitHub repository archive."
+                            _importError.value = msg
+                            pushLog(TaskLogLevel.ERROR, "ERR", msg)
+                            _importProgress.value = TaskProgressUiState(
+                                title = "Import Failed",
+                                subtitle = repoHint,
+                                phase = TaskPhase.FAILED,
+                                progress = 0f,
+                                currentItem = msg,
+                                elapsedMs = System.currentTimeMillis() - startMs,
+                                isCancelable = false,
+                                errorMessage = msg,
+                                logs = taskLogs.toList()
+                            )
+                            showToast(msg)
+                        }
+                    }
+                } finally {
+                    tempZip.delete()
                 }
-            } catch (e: Exception) {
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                if (!importCancelledFlag.get()) {
+                    importCancelledFlag.set(true)
+                    _isImportingProject.value = false
+                }
+                throw ce
+            } catch (t: Throwable) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     _isImportingProject.value = false
-                    val msg = "GitHub import failed: ${e.message ?: "unknown error"}"
+                    val msg = if (t is OutOfMemoryError) {
+                        "GitHub import stopped: archive is too large for available memory."
+                    } else {
+                        "GitHub import failed: ${t.message ?: "unknown error"}"
+                    }
                     _importError.value = msg
+                    pushLog(TaskLogLevel.ERROR, "ERR", msg)
+                    _importProgress.value = TaskProgressUiState(
+                        title = "Import Failed",
+                        subtitle = repoHint,
+                        phase = TaskPhase.FAILED,
+                        progress = 0f,
+                        currentItem = "Failed",
+                        elapsedMs = System.currentTimeMillis() - startMs,
+                        isCancelable = false,
+                        errorMessage = msg,
+                        logs = taskLogs.toList()
+                    )
                     addTerminalLog(
                         type = TerminalLogType.ERROR,
                         level = ConsoleLogLevel.ERROR,

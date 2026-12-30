@@ -601,7 +601,7 @@ object GradleLogParserEngine {
                 ).also { sections.add(it) }
             }
 
-            val target = current!!
+            val target = current
             target.lines.add(line)
             if (line.category == GradleLogCategory.ERROR) {
                 target.errorCount += 1
