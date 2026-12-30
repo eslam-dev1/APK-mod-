@@ -464,11 +464,18 @@ internal fun SigningProguardSettingsPage(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     detectedLibraries.forEach { lib ->
-                        AssistChip(
-                            onClick = {},
-                            label = { Text(lib.name, fontSize = 11.5.sp) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Text(
+                                text = lib.name,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }

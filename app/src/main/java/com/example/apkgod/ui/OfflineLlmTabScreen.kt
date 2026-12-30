@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.apkgod.data.CatalogModelAssessment
 import com.example.apkgod.data.DeviceCapabilityProfile
+import com.example.apkgod.data.DeviceMemoryProfile
 import com.example.apkgod.data.DeviceModelAdvisor
 import com.example.apkgod.data.DeviceModelFit
 import com.example.apkgod.data.DownloadProgress
@@ -243,6 +244,46 @@ fun OfflineLlmTabScreen(
             cardShadow = cardShadow,
             cardBorder = cardBorder
         )
+
+        if (DeviceMemoryProfile.isLowRamDevice || memoryStatus?.thresholdWarning == true) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("offline_llm_low_ram_guardrail")
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(18.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val freeLabel = memoryStatus?.availMemGb?.let { " ($it GB free)" }.orEmpty()
+                        Text(
+                            text = "Low-RAM Guardrail Active$freeLabel",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = "Stick to small Q4 quantized models (under 1.5 GB) and close Preview tabs before loading to prevent Android from killing the app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+        }
 
         LiveInferenceTelemetryPanel(
             telemetry = telemetry,
@@ -685,8 +726,7 @@ fun OfflineLlmTabScreen(
                     onAddDatasetItem = { p, r -> viewModel.addDatasetItem(p, r) },
                     onRemoveDatasetItem = { id -> viewModel.removeDatasetItem(id) },
                     onResetDataset = { viewModel.resetDataset() },
-                    onStartTraining = { path, config -> viewModel.startFineTuning(path, config) },
-                    onCancelTraining = { viewModel.cancelFineTuning() },
+                    onShowMessage = { msg -> viewModel.showToast(msg) },
                     onRefreshAdapters = { viewModel.refreshSavedAdapters() },
                     onLoadAdapter = { adapter -> viewModel.loadAdapter(adapter) },
                     onClearActiveAdapter = { viewModel.clearActiveAdapter() },

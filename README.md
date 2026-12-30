@@ -30,3 +30,10 @@ base64 -d debug.keystore.base64 > debug.keystore
 # Build the debug APK
 ./gradlew :app:assembleDebug
 ```
+
+## In-App Project APK Build Options
+
+Inside **Ai ApkBuild -> Build APK**:
+- **Local / Termux Build Server:** Run `./termux/start-build-server.sh` (optional `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` env vars enable signed release builds; checked via `/health`).
+- **GitHub Actions Cloud Build:** Provide a GitHub repository (`owner/repo`), branch, and a session-only Personal Access Token with `repo` + `workflow` scope to push the generated project and download the compiled APK artifact directly inside the app.
+

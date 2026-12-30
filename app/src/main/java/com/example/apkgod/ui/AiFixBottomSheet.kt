@@ -431,9 +431,7 @@ private fun PatchFileDiffCard(
             ) {
                 IconButton(
                     onClick = { expanded = !expanded },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(28.dp)
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -487,9 +485,7 @@ private fun PatchFileDiffCard(
                 if (!fileChange.isNewFile) {
                     IconButton(
                         onClick = onOpenFileInCode,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(28.dp)
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Code,

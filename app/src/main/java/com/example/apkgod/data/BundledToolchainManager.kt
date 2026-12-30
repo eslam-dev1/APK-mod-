@@ -95,7 +95,7 @@ object BundledToolchainManager {
             resourceName = "gradle.properties",
             targetPath = "gradle.properties",
             category = ToolchainFileCategory.GRADLE,
-            description = "JVM heap, AndroidX, and R-class flags"
+            description = "JVM heap, build cache, parallel, and R-class flags"
         ),
         BundledToolchainSpec(
             resourceName = "libs.versions.toml",

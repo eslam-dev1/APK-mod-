@@ -192,4 +192,23 @@ class CodeDiagnosticsEngineTest {
         val ids = status.diagnostics.map { it.id }
         assertEquals("Diagnostic IDs must remain strictly unique for Compose LazyColumn keys", ids.size, ids.toSet().size)
     }
+
+    @Test
+    fun `kotlin analyzer handles nested quotes and brackets inside string templates`() {
+        val kt = """
+            package com.example.scicalc
+
+            fun formatDisplay(isDeg: Boolean, value: Double): String {
+                val badge = "Mode: ${'$'}{if (isDeg) "DEG)" else "(RAD"}"
+                val formatted = "${'$'}{String.format("%.2f", value)}"
+                val nested = "${'$'}{if (value > 0) "pos=${'$'}{value.toInt()}" else "neg"}"
+                return "${'$'}badge ${'$'}formatted ${'$'}nested"
+            }
+        """.trimIndent()
+        val diags = CodeDiagnosticsEngine.analyzeKotlinOrGradle("MainActivity.kt", kt, isNativeProject = true)
+        assertTrue(
+            "Expected no bracket/string errors, got: ${diags.map { "${it.code}@${it.lineNumber}: ${it.message}" }}",
+            diags.none { it.severity == DiagnosticSeverity.ERROR }
+        )
+    }
 }

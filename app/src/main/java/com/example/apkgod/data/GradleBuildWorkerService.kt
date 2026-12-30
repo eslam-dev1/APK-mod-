@@ -20,6 +20,8 @@ object GradleBuildWorkerService {
         appTitle: String,
         applicationId: String,
         serverUrl: String? = null,
+        buildType: String = "debug",
+        signingConfig: SigningProguardConfig? = null,
         onProgress: (phaseLabel: String, progress: Float) -> Unit = { _, _ -> },
         onLogLine: (line: String, isError: Boolean) -> Unit = { _, _ -> }
     ): BuildTaskResult = withContext(Dispatchers.IO) {
@@ -27,6 +29,8 @@ object GradleBuildWorkerService {
         val isNative = ApkBuilder.isNativeAndroidProject(projectFiles)
         val safePkg = ApkBuilder.sanitizePackageId(applicationId, isNative)
         val cleanServerUrl = serverUrl?.trim().orEmpty()
+        val normalizedBuildType = if (buildType.equals("release", ignoreCase = true)) "release" else "debug"
+        val gradleTask = if (normalizedBuildType == "release") ":app:assembleRelease" else ":app:assembleDebug"
 
         try {
             // Task 1: :app:lintCheck (real static validation)
@@ -56,15 +60,16 @@ object GradleBuildWorkerService {
             val projectZip = ApkBuilder.buildAndroidProjectZip(
                 projectFiles = projectFiles,
                 appTitle = appTitle,
-                applicationId = applicationId
+                applicationId = applicationId,
+                signingConfig = signingConfig
             )
             onLogLine("> Staged real Gradle workspace archive (${projectZip.size / 1024} KB).", false)
 
-            // Task 3: :app:assembleRelease (real compilation ONLY via connected Gradle build server)
+            // Task 3: :app:assembleDebug / :app:assembleRelease (real compilation ONLY via connected Gradle build server)
             if (cleanServerUrl.isBlank()) {
-                val msg = "No Gradle build server configured. Real APK compilation requires a connected Gradle runner (e.g. Termux server.py) or exporting the Android Studio ZIP."
+                val msg = "No Gradle build server configured. Real APK compilation requires a connected Gradle runner (e.g. Termux server.py), GitHub Actions Cloud Build, or exporting the Android Studio ZIP."
                 onProgress("Build stopped — Gradle build server required", 0f)
-                onLogLine("> Task :app:assembleRelease SKIPPED (no real Gradle server URL configured)", true)
+                onLogLine("> Task $gradleTask SKIPPED (no real Gradle server URL configured)", true)
                 onLogLine("BUILD FAILED: $msg", true)
                 return@withContext BuildTaskResult(
                     success = false,
@@ -75,16 +80,17 @@ object GradleBuildWorkerService {
                 )
             }
 
-            onProgress("Dispatching real Gradle build to $cleanServerUrl…", 0.45f)
-            onLogLine("> Task :app:assembleRelease via remote Gradle build server", false)
+            onProgress("Dispatching real $normalizedBuildType build to $cleanServerUrl…", 0.45f)
+            onLogLine("> Task $gradleTask via remote Gradle build server", false)
             val apkBytes = ApkBuilder.buildViaRemoteServer(
                 serverUrl = cleanServerUrl,
                 projectZipBytes = projectZip,
+                buildType = normalizedBuildType,
                 onProgress = onProgress,
                 onLogLine = onLogLine
             )
 
-            // Task 4: :app:verifyAndSignRelease (real ZIP / DEX / manifest / signature verification)
+            // Task 4: :app:validateSigningAndIntegrity (real ZIP / DEX / manifest / signature verification)
             onProgress("Running :app:validateSigningAndIntegrity…", 0.90f)
             onLogLine("> Task :app:validateSigningAndIntegrity", false)
             val verification = ApkBuilder.verifyApkArchive(apkBytes)

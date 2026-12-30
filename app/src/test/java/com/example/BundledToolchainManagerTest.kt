@@ -70,18 +70,30 @@ class BundledToolchainManagerTest {
             appTitle = "Catalog Test",
             applicationId = "com.demo.catalog"
         )
-        val names = mutableSetOf<String>()
+        val zipEntries = mutableMapOf<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                names += entry.name
+                zipEntries[entry.name] = zis.readBytes()
                 zis.closeEntry()
                 entry = zis.nextEntry
             }
         }
-        assertTrue(names.contains("gradle/libs.versions.toml"))
-        assertTrue(names.contains("sdk-config.json"))
-        assertTrue(names.contains("gradle/wrapper/gradle-wrapper.jar"))
+        assertTrue(zipEntries.containsKey("gradle/libs.versions.toml"))
+        assertTrue(zipEntries.containsKey("sdk-config.json"))
+        assertTrue(zipEntries.containsKey("gradle/wrapper/gradle-wrapper.jar"))
+
+        val generatedProps = zipEntries["gradle.properties"]?.toString(Charsets.UTF_8).orEmpty()
+        assertTrue(generatedProps.contains("org.gradle.caching=true"))
+        assertTrue(generatedProps.contains("org.gradle.parallel=true"))
+        assertTrue(generatedProps.contains("org.gradle.configuration-cache=true"))
+        assertTrue(generatedProps.contains("kotlin.incremental=true"))
+
+        val bundledProps = BundledToolchainManager.loadResourceText("gradle.properties").orEmpty()
+        assertTrue(bundledProps.contains("org.gradle.caching=true"))
+        assertTrue(bundledProps.contains("org.gradle.parallel=true"))
+        assertTrue(bundledProps.contains("org.gradle.configuration-cache=true"))
+        assertTrue(bundledProps.contains("kotlin.incremental=true"))
     }
 
     @Test

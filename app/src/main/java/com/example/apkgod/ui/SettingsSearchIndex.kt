@@ -14,6 +14,13 @@ internal object SettingsSearchCatalog {
 
     val entries: List<SettingsSearchEntry> = listOf(
         SettingsSearchEntry(
+            id = "ai_system_instructions",
+            title = "AI Instructions (System Prompt)",
+            subtitle = "Set persistent custom rules, design style, and behavior for every build",
+            subPage = SettingsSubPage.AI_MODELS,
+            keywords = listOf("ai", "instructions", "system", "prompt", "rules", "persona", "custom", "style", "guidelines")
+        ),
+        SettingsSearchEntry(
             id = "ai_provider",
             title = "Active AI Provider",
             subtitle = "Switch between Gemini, OpenRouter, Groq, OpenAI, or Local LLM",
@@ -51,10 +58,10 @@ internal object SettingsSearchCatalog {
         ),
         SettingsSearchEntry(
             id = "ai_override_failover",
-            title = "Manual Model Override, Other Keys & Failover Test",
-            subtitle = "Override model ID, manage inactive keys, or simulate HTTP 429 failover",
+            title = "Manual Model Override & Other Keys",
+            subtitle = "Override model ID and manage inactive provider API keys",
             subPage = SettingsSubPage.AI_MODELS,
-            keywords = listOf("override", "manual", "other keys", "rate limit", "429", "failover", "simulate", "quota", "advanced"),
+            keywords = listOf("override", "manual", "other keys", "api keys", "advanced"),
             expandsAiAdvanced = true
         ),
         SettingsSearchEntry(
@@ -105,6 +112,13 @@ internal object SettingsSearchCatalog {
             subtitle = "Receive alerts when APK compilation finishes or fails",
             subPage = SettingsSubPage.BUILD_STORAGE,
             keywords = listOf("notifications", "alerts", "build", "apk", "permission", "post_notifications")
+        ),
+        SettingsSearchEntry(
+            id = "build_low_ram_mode",
+            title = "Low-RAM Mode",
+            subtitle = "Tune caches, build log caps, syntax highlighting, and editor undo limits",
+            subPage = SettingsSubPage.BUILD_STORAGE,
+            keywords = listOf("low ram", "memory", "ram", "performance", "speed", "smooth", "undo", "cache")
         ),
         SettingsSearchEntry(
             id = "build_server_url",

@@ -168,7 +168,7 @@ class ModelDiscoveryServiceTest {
     }
 
     @Test
-    fun simulationFailoverFindsAlternateFreeModelAndCycles() {
+    fun failoverfindsAlternateFreeModelAndCycles() {
         ProviderType.entries.filter { it != ProviderType.LOCAL }.forEach { provider ->
             val initial = provider.defaultModel
             val pool = ModelDiscoveryService.filterFreeModels(
@@ -182,35 +182,23 @@ class ModelDiscoveryServiceTest {
             ) ?: pool.firstOrNull { !it.equals(initial, ignoreCase = true) }
 
             assertTrue("Provider $provider must have an alternate free model for failover", next != null)
-            assertFalse("Simulated failover must switch to a different model", next.equals(initial, ignoreCase = true))
-            assertTrue("Simulated failover target must be free", ModelDiscoveryService.isFreeModel(provider, next!!))
+            assertFalse("Auto failover must switch to a different model", next.equals(initial, ignoreCase = true))
+            assertTrue("Auto failover target must be free", ModelDiscoveryService.isFreeModel(provider, next!!))
         }
     }
 
     @Test
-    fun failoverEventAttributesAndSimulationModeArePreserved() {
+    fun failoverEventAttributesArePreserved() {
         val autoEvent = com.example.apkgod.data.FailoverEvent(
             previousModel = "gemini-4-hydrogen",
             newModel = "gemini-3.8-flash",
             reason = "limit reached",
-            provider = ProviderType.GEMINI,
-            isSimulation = false
+            provider = ProviderType.GEMINI
         )
         assertEquals("gemini-4-hydrogen", autoEvent.previousModel)
         assertEquals("gemini-3.8-flash", autoEvent.newModel)
+        assertEquals("limit reached", autoEvent.reason)
         assertEquals(ProviderType.GEMINI, autoEvent.provider)
-        assertFalse(autoEvent.isSimulation)
-
-        val simEvent = com.example.apkgod.data.FailoverEvent(
-            previousModel = "qwen/qwen-2.5-coder-32b-instruct:free",
-            newModel = "meta-llama/llama-3.3-70b-instruct:free",
-            reason = "Simulated rate limit (HTTP 429)",
-            provider = ProviderType.OPENROUTER,
-            isSimulation = true
-        )
-        assertTrue(simEvent.isSimulation)
-        assertEquals("Simulated rate limit (HTTP 429)", simEvent.reason)
-        assertEquals(ProviderType.OPENROUTER, simEvent.provider)
     }
 }
 

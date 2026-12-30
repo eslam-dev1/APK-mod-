@@ -1,8 +1,17 @@
 package com.example.apkgod.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +36,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleOutline
@@ -64,7 +75,7 @@ import com.example.apkgod.data.GradleDependencyEvent
 import com.example.apkgod.data.GradleIssueRecord
 import com.example.apkgod.data.GradleLogCategory
 import com.example.apkgod.data.GradleLogParserEngine
-import com.example.apkgod.data.GradleTaskRecord
+import com.example.apkgod.data.GradleTaskLogSection
 import com.example.apkgod.data.GradleTaskStatus
 import com.example.apkgod.data.TerminalLogEntry
 import com.example.apkgod.viewmodel.ApkBuildUiState
@@ -186,9 +197,13 @@ internal fun GradleBuildConsoleView(
                 )
 
                 GradleConsoleTab.TASKS -> GradleTasksPane(
-                    tasks = snapshot.tasks,
+                    taskSections = snapshot.taskSections,
                     isBuildRunning = snapshot.isBuildRunning,
-                    onRunBuild = onRunBuild
+                    onRunBuild = onRunBuild,
+                    onCopyLine = { line ->
+                        clipboardManager.setText(AnnotatedString(line.message))
+                        onCopiedToast("Copied log line")
+                    }
                 )
 
                 GradleConsoleTab.DEPENDENCIES -> GradleDependenciesPane(
@@ -225,17 +240,30 @@ private fun GradleConsoleStatusHeader(
     onClearLogs: () -> Unit,
     onSelectTab: (GradleConsoleTab) -> Unit
 ) {
-    val statusColor = when {
+    val buildSucceeded = snapshot.failedTaskCount == 0 &&
+        snapshot.buildOutcome?.contains("SUCCESSFUL", ignoreCase = true) == true
+    val buildFailed = snapshot.failedTaskCount > 0 ||
+        snapshot.buildOutcome?.contains("FAILED", ignoreCase = true) == true
+    val targetStatusColor = when {
         snapshot.isBuildRunning -> AccentInfo
-        snapshot.errors.isNotEmpty() || snapshot.failedTaskCount > 0 -> AccentError
-        snapshot.buildOutcome?.contains("SUCCESSFUL", ignoreCase = true) == true -> AccentSuccess
+        buildFailed -> AccentError
+        buildSucceeded && snapshot.errors.isNotEmpty() -> AccentWarning
+        buildSucceeded -> AccentSuccess
+        snapshot.errors.isNotEmpty() -> AccentError
         snapshot.warnings.isNotEmpty() -> AccentWarning
         else -> ConsoleTextMuted
     }
+    val statusColor by animateColorAsState(
+        targetValue = targetStatusColor,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "gradle_console_status_color"
+    )
     val statusText = when {
         snapshot.isBuildRunning -> "BUILDING"
-        snapshot.errors.isNotEmpty() || snapshot.failedTaskCount > 0 -> "FAILED"
-        snapshot.buildOutcome?.contains("SUCCESSFUL", ignoreCase = true) == true -> "SUCCESS"
+        buildFailed -> "FAILED"
+        buildSucceeded && snapshot.errors.isNotEmpty() -> "WARNINGS"
+        buildSucceeded -> "SUCCESS"
+        snapshot.errors.isNotEmpty() -> "FAILED"
         snapshot.warnings.isNotEmpty() -> "WARNINGS"
         else -> "IDLE"
     }
@@ -280,13 +308,22 @@ private fun GradleConsoleStatusHeader(
                                 .clip(CircleShape)
                                 .background(statusColor)
                         )
-                        Text(
-                            text = statusText,
-                            color = statusColor,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
+                        AnimatedContent(
+                            targetState = statusText,
+                            transitionSpec = {
+                                (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 2 }) togetherWith
+                                    (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 2 })
+                            },
+                            label = "gradle_console_status_label"
+                        ) { label ->
+                            Text(
+                                text = label,
+                                color = statusColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
 
@@ -365,7 +402,11 @@ private fun GradleConsoleStatusHeader(
                 }
             }
 
-            AnimatedVisibility(visible = snapshot.isBuildRunning) {
+            AnimatedVisibility(
+                visible = snapshot.isBuildRunning,
+                enter = fadeIn(tween(200)) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
+            ) {
                 val progress = snapshot.buildProgress
                 if (progress != null && progress > 0f) {
                     LinearProgressIndicator(
@@ -787,11 +828,12 @@ private fun GradleStreamLogRow(
 
 @Composable
 private fun GradleTasksPane(
-    tasks: List<GradleTaskRecord>,
+    taskSections: List<GradleTaskLogSection>,
     isBuildRunning: Boolean,
-    onRunBuild: () -> Unit
+    onRunBuild: () -> Unit,
+    onCopyLine: (GradleClassifiedLine) -> Unit
 ) {
-    if (tasks.isEmpty()) {
+    if (taskSections.isEmpty()) {
         GradleEmptyState(
             icon = Icons.Default.AccountTree,
             title = "No Gradle tasks recorded",
@@ -802,81 +844,169 @@ private fun GradleTasksPane(
         return
     }
 
-    LazyColumn(
+    val expandedOverrides = remember { mutableStateMapOf<String, Boolean>() }
+    val allExpanded = taskSections.all { section ->
+        expandedOverrides[section.id]
+            ?: (section.status == GradleTaskStatus.RUNNING || section.status == GradleTaskStatus.FAILED || section.errorCount > 0)
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(10.dp)
-            .testTag("gradle_tasks_list"),
+            .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(tasks, key = { it.name }) { task ->
-            val (color, icon) = when (task.status) {
-                GradleTaskStatus.RUNNING -> AccentInfo to Icons.Default.PlayCircleOutline
-                GradleTaskStatus.COMPLETED -> AccentSuccess to Icons.Default.CheckCircle
-                GradleTaskStatus.UP_TO_DATE -> ConsoleTextMuted to Icons.Default.Cached
-                GradleTaskStatus.FROM_CACHE -> AccentDep to Icons.Default.Cached
-                GradleTaskStatus.SKIPPED -> ConsoleTextMuted to Icons.Default.SkipNext
-                GradleTaskStatus.FAILED -> AccentError to Icons.Default.ErrorOutline
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = ConsoleCardBg,
-                border = BorderStroke(1.dp, color.copy(alpha = 0.32f)),
-                modifier = Modifier.fillMaxWidth()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Step-by-Step Task Logs (${taskSections.size})",
+                color = ConsoleTextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            TextButton(
+                onClick = {
+                    val target = !allExpanded
+                    taskSections.forEach { expandedOverrides[it.id] = target }
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("gradle_tasks_toggle_all_btn")
             ) {
-                Row(
+                Text(
+                    text = if (allExpanded) "Collapse all" else "Expand all",
+                    fontSize = 11.5.sp,
+                    color = AccentInfo
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("gradle_tasks_list"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(taskSections, key = { it.id }) { section ->
+                val defaultExpanded = section.status == GradleTaskStatus.RUNNING ||
+                    section.status == GradleTaskStatus.FAILED ||
+                    section.errorCount > 0 ||
+                    taskSections.size == 1
+                val expanded = expandedOverrides[section.id] ?: defaultExpanded
+
+                val (color, icon) = when (section.status) {
+                    GradleTaskStatus.RUNNING -> AccentInfo to Icons.Default.PlayCircleOutline
+                    GradleTaskStatus.COMPLETED -> AccentSuccess to Icons.Default.CheckCircle
+                    GradleTaskStatus.UP_TO_DATE -> ConsoleTextMuted to Icons.Default.Cached
+                    GradleTaskStatus.FROM_CACHE -> AccentDep to Icons.Default.Cached
+                    GradleTaskStatus.SKIPPED -> ConsoleTextMuted to Icons.Default.SkipNext
+                    GradleTaskStatus.FAILED -> AccentError to Icons.Default.ErrorOutline
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ConsoleCardBg,
+                    border = BorderStroke(1.dp, color.copy(alpha = if (section.status == GradleTaskStatus.RUNNING || section.status == GradleTaskStatus.FAILED) 0.48f else 0.3f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .testTag("gradle_console_task_step_${section.stepNumber}")
                 ) {
-                    if (task.status == GradleTaskStatus.RUNNING) {
-                        CircularProgressIndicator(
-                            color = AccentInfo,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = task.status.label,
-                            tint = color,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = task.name,
-                            color = ConsoleTextPrimary,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        task.detail?.takeIf { it.isNotBlank() }?.let { detail ->
-                            Text(
-                                text = detail,
-                                color = ConsoleTextMuted,
-                                fontSize = 10.5.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { expandedOverrides[section.id] = !expanded }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (section.status == GradleTaskStatus.RUNNING) {
+                                CircularProgressIndicator(
+                                    color = AccentInfo,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = section.status.label,
+                                    tint = color,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${section.stepNumber}. ${section.title}",
+                                    color = ConsoleTextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subtitle = buildList {
+                                    add("${section.lines.size} log line${if (section.lines.size == 1) "" else "s"}")
+                                    if (section.errorCount > 0) add("${section.errorCount} error(s)")
+                                    if (section.warningCount > 0) add("${section.warningCount} warning(s)")
+                                    section.durationMs?.takeIf { it >= 50L }?.let { ms ->
+                                        add(if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000f) else "${ms}ms")
+                                    }
+                                }.joinToString(" · ")
+                                Text(
+                                    text = subtitle,
+                                    color = if (section.errorCount > 0) AccentError else ConsoleTextMuted,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = color.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = section.status.label,
+                                    color = color,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (expanded) "Collapse task logs" else "Expand task logs",
+                                tint = ConsoleTextMuted,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = color.copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = task.status.label,
-                            color = color,
-                            fontSize = 9.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
+
+                        AnimatedVisibility(
+                            visible = expanded,
+                            enter = fadeIn(tween(180)) + expandVertically(tween(220, easing = FastOutSlowInEasing)),
+                            exit = fadeOut(tween(140)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(ConsoleCanvasBg)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                HorizontalDivider(color = ConsoleSubtleBorder, modifier = Modifier.padding(bottom = 2.dp))
+                                section.lines.forEach { line ->
+                                    GradleStreamLogRow(
+                                        line = line,
+                                        showTimestamp = false,
+                                        onClick = { onCopyLine(line) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

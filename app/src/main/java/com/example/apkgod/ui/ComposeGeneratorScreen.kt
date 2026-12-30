@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,9 +104,37 @@ fun ComposeGeneratorScreen(
 
     val selectedProvider by viewModel.selectedProvider.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+    val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
 
     val accentPalette = LocalAppAccentPalette.current
     val isLightMode = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val adaptiveSurface = MaterialTheme.colorScheme.surface
+    val adaptiveOnSurface = MaterialTheme.colorScheme.onSurface
+    val adaptiveSurfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    val adaptiveOnSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val adaptiveOutline = MaterialTheme.colorScheme.outline
+    val adaptivePrimary = MaterialTheme.colorScheme.primary
+    val editorColorScheme = remember(
+        aiSettings.editorTheme,
+        isLightMode,
+        adaptiveSurface,
+        adaptiveOnSurface,
+        adaptiveSurfaceVariant,
+        adaptiveOnSurfaceVariant,
+        adaptiveOutline,
+        adaptivePrimary
+    ) {
+        resolveEditorColorScheme(
+            theme = aiSettings.editorTheme,
+            isAppDark = !isLightMode,
+            adaptiveSurface = adaptiveSurface,
+            adaptiveOnSurface = adaptiveOnSurface,
+            adaptiveSurfaceVariant = adaptiveSurfaceVariant,
+            adaptiveOnSurfaceVariant = adaptiveOnSurfaceVariant,
+            adaptiveOutline = adaptiveOutline,
+            adaptivePrimary = adaptivePrimary
+        )
+    }
     val haptic = LocalHapticFeedback.current
     val scrollState = rememberScrollState()
     var showConfigOptions by remember { mutableStateOf(true) }
@@ -687,20 +719,78 @@ fun ComposeGeneratorScreen(
                                 )
                             }
                             if (state.partialPreview.isNotBlank()) {
+                                val streamLines = remember(state.partialPreview) {
+                                    state.partialPreview.lines().takeLast(6)
+                                }
+                                val streamCode = remember(streamLines) {
+                                    streamLines.joinToString("\n")
+                                }
+                                val streamHighlighted = remember(streamCode, editorColorScheme) {
+                                    CodeSyntaxHighlighter.highlight(
+                                        raw = streamCode,
+                                        filePath = "MainActivity.kt",
+                                        isDark = editorColorScheme.isDark,
+                                        palette = editorColorScheme.syntaxPalette
+                                    )
+                                }
+                                val totalLinesSoFar = remember(state.partialPreview) {
+                                    state.partialPreview.lines().size.coerceAtLeast(streamLines.size)
+                                }
+                                val streamLineNumbers = remember(totalLinesSoFar, streamLines.size) {
+                                    val startLine = (totalLinesSoFar - streamLines.size + 1).coerceAtLeast(1)
+                                    (startLine..totalLinesSoFar).joinToString("\n")
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (isLightMode) Color(0xFFF6F6F3) else Color(0xFF0B0E14),
+                                    color = editorColorScheme.editorBackground,
+                                    border = BorderStroke(1.dp, editorColorScheme.gutterDivider),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = state.partialPreview,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 6,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(IntrinsicSize.Min)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .widthIn(min = 32.dp)
+                                                .fillMaxHeight()
+                                                .background(editorColorScheme.gutterBackground)
+                                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.TopEnd
+                                        ) {
+                                            Text(
+                                                text = streamLineNumbers,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                                color = editorColorScheme.gutterText,
+                                                textAlign = TextAlign.End,
+                                                softWrap = false
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .fillMaxHeight()
+                                                .background(editorColorScheme.gutterDivider)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .horizontalScroll(rememberScrollState())
+                                                .padding(10.dp)
+                                        ) {
+                                            Text(
+                                                text = streamHighlighted,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                                color = editorColorScheme.editorText,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -801,6 +891,7 @@ fun ComposeGeneratorScreen(
                         providerName = state.providerName,
                         durationSeconds = state.durationSeconds,
                         appliedToWorkspace = state.appliedToWorkspace,
+                        editorColorScheme = editorColorScheme,
                         onSelectFile = controller::selectFile,
                         onApplyToWorkspace = { controller.applyToWorkspace(openCodeAfter = false) },
                         onOpenSelectedFileInCode = { controller.openSelectedFileInCode() },

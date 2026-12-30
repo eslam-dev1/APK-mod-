@@ -41,8 +41,13 @@ object ProjectMessageParser {
                     charCount = content.length
                 )
             }
-            val summaryText = extracted.summary?.takeIf { it.isNotBlank() }
+            val baseSummary = extracted.summary?.takeIf { it.isNotBlank() }
                 ?: generateSmartSummary(filesMap)
+            val summaryText = if (extracted.isTruncated) {
+                "$baseSummary\n\nNote: The AI response was cut off before finishing all files. Recovered ${fileInfos.size} complete file(s)."
+            } else {
+                baseSummary
+            }
             val suggestionsList = extracted.suggestions
                 .ifEmpty { generateContextualSuggestions(filesMap) }
                 .take(4)
@@ -52,6 +57,24 @@ object ProjectMessageParser {
                 summary = summaryText,
                 files = fileInfos,
                 suggestions = suggestionsList,
+                rawText = clean
+            )
+        }
+
+        val partialMeta = ProjectFileExtractor.extractPartialMetadata(clean)
+        if (partialMeta.looksLikeProjectJson) {
+            val baseSummary = partialMeta.summary?.takeIf { it.isNotBlank() }
+                ?: "The AI response was cut off before completing the project files."
+            val note = if (partialMeta.summary.isNullOrBlank()) {
+                "Try sending the prompt again, switching to a faster/concise prompt, or increasing Max Tokens in Settings."
+            } else {
+                "$baseSummary\n\nNote: The response was cut off before any source files finished generating. Try again or ask for fewer files at once."
+            }
+            return ParsedChatMessage(
+                isProject = false,
+                summary = note,
+                files = emptyList(),
+                suggestions = partialMeta.suggestions.take(4),
                 rawText = clean
             )
         }

@@ -97,4 +97,42 @@ class ProjectMessageParserTest {
         assertEquals(1, parsed.files.size)
         assertTrue(parsed.files.first().path.endsWith("MainActivity.kt"))
     }
+
+    @Test
+    fun testTruncatedJsonWithNoCompleteFilesHidesRawJson() {
+        val truncatedFirstFile = """
+            {
+              "summary": "Created a mobile-first Todo App tailored for WebView.",
+              "suggestions": ["Add recurring tasks", "Add search bar"],
+              "files": [
+                {"path": "index.html", "content": "<!DOCTYPE html><html><script>const el = document.getElementById('x');\n
+        """.trimIndent()
+
+        val parsed = ProjectMessageParser.parse(truncatedFirstFile)
+        assertFalse(parsed.isProject)
+        assertTrue(parsed.summary.contains("Created a mobile-first Todo App"))
+        assertTrue(parsed.summary.contains("cut off"))
+        assertFalse(parsed.summary.contains("\"files\""))
+        assertFalse(parsed.summary.contains("\\n"))
+        assertEquals(listOf("Add recurring tasks", "Add search bar"), parsed.suggestions)
+    }
+
+    @Test
+    fun testTruncatedJsonWithCompleteFilesShowsRecoveredProject() {
+        val truncatedThirdFile = """
+            {
+              "summary": "Created a mobile Todo App.",
+              "suggestions": ["Add dark mode"],
+              "files": [
+                {"path": "index.html", "content": "<html><body>Todo</body></html>"},
+                {"path": "style.css", "content": "body { color: white; }"},
+                {"path": "script.js", "content": "const x = 1;\n
+        """.trimIndent()
+
+        val parsed = ProjectMessageParser.parse(truncatedThirdFile)
+        assertTrue(parsed.isProject)
+        assertEquals(2, parsed.files.size)
+        assertTrue(parsed.summary.contains("Recovered 2 complete file(s)"))
+        assertFalse(parsed.summary.contains("\"files\""))
+    }
 }

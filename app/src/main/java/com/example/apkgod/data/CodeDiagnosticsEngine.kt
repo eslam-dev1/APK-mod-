@@ -996,6 +996,8 @@ object CodeDiagnosticsEngine {
         var tripleStringStartLine = 1
         var inQuote: Char? = null
         var quoteStartLine = 1
+        data class TemplateFrame(val resumeTriple: Boolean, var braceDepth: Int)
+        val templateStack = ArrayDeque<TemplateFrame>()
 
         var i = 0
         while (i < content.length) {
@@ -1026,10 +1028,25 @@ object CodeDiagnosticsEngine {
                         i += 3
                         col += 3
                         continue
+                    } else if (ch == '$' && next == '{') {
+                        templateStack.addLast(TemplateFrame(resumeTriple = true, braceDepth = 1))
+                        stack.addLast(BracketEntry('{', line, col + 1))
+                        inTripleString = false
+                        i += 2
+                        col += 2
+                        continue
                     }
                 }
                 inQuote != null -> {
                     if (ch == '\\' && next != null) {
+                        i += 2
+                        col += 2
+                        continue
+                    }
+                    if (inQuote == '"' && ch == '$' && next == '{') {
+                        templateStack.addLast(TemplateFrame(resumeTriple = false, braceDepth = 1))
+                        stack.addLast(BracketEntry('{', line, col + 1))
+                        inQuote = null
                         i += 2
                         col += 2
                         continue
@@ -1075,6 +1092,9 @@ object CodeDiagnosticsEngine {
                             quoteStartLine = line
                         }
                         ch == '{' || ch == '(' || ch == '[' -> {
+                            if (ch == '{' && templateStack.isNotEmpty()) {
+                                templateStack.last().braceDepth++
+                            }
                             stack.addLast(BracketEntry(ch, line, col))
                         }
                         ch == '}' || ch == ')' || ch == ']' -> {
@@ -1097,6 +1117,20 @@ object CodeDiagnosticsEngine {
                                 val top = stack.last()
                                 if (top.openChar == expectedOpen) {
                                     stack.removeLast()
+                                    if (ch == '}' && templateStack.isNotEmpty()) {
+                                        val frame = templateStack.last()
+                                        frame.braceDepth--
+                                        if (frame.braceDepth == 0) {
+                                            templateStack.removeLast()
+                                            if (frame.resumeTriple) {
+                                                inTripleString = true
+                                                tripleStringStartLine = line
+                                            } else {
+                                                inQuote = '"'
+                                                quoteStartLine = line
+                                            }
+                                        }
+                                    }
                                 } else {
                                     diagnostics += diagnostic(
                                         filePath = path,

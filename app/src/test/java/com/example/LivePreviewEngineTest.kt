@@ -24,6 +24,7 @@ class LivePreviewEngineTest {
         assertTrue(injected.contains("__apkgodInspector"))
         assertTrue(injected.contains("__apkgodRunAudit"))
         assertTrue(injected.indexOf("__apkgod_preview_bridge") < injected.indexOf("</body>"))
+        assertEquals(injected, LivePreviewBridge.injectDiagnostics(injected))
     }
 
     @Test

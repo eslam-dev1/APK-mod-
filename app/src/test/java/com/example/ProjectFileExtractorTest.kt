@@ -244,4 +244,165 @@ class MainActivity : ComponentActivity()"
         assertTrue(merged["app/src/main/res/values/strings.xml"]!!.contains("Shop Pro"))
         assertTrue(merged["app/src/main/AndroidManifest.xml"]!!.contains("android.permission.INTERNET"))
     }
+
+    @Test
+    fun recoversCompleteFilesFromTruncatedJsonAndMarksTruncated() {
+        val truncated = """
+            {
+              "summary": "Created a mobile-first Todo App.",
+              "suggestions": ["Add recurring tasks", "Add search bar"],
+              "files": [
+                {"path": "index.html", "content": "<!DOCTYPE html><html><body><h1>Todo</h1></body></html>"},
+                {"path": "style.css", "content": "body { margin: 0; color: #fff; }"},
+                {"path": "script.js", "content": "const taskCategorySelect = document.getElementById('task-category-select');\n
+        """.trimIndent()
+
+        val payload = ProjectFileExtractor.extractDetailed(truncated, preferNativeAndroid = false)
+        assertNotNull(payload)
+        assertTrue(payload!!.isTruncated)
+        assertEquals("Created a mobile-first Todo App.", payload.summary)
+        assertEquals(listOf("Add recurring tasks", "Add search bar"), payload.suggestions)
+        assertEquals(2, payload.files.size)
+        assertTrue(payload.files.containsKey("index.html"))
+        assertTrue(payload.files.containsKey("style.css"))
+        assertFalse(payload.files.containsKey("script.js"))
+    }
+
+    @Test
+    fun extractsJsonWithTrailingCommas() {
+        val withTrailingCommas = """
+            {
+              "summary": "Notes app",
+              "suggestions": ["Add export",],
+              "files": [
+                {"path": "index.html", "content": "<html><body>Notes</body></html>",},
+              ],
+            }
+        """.trimIndent()
+
+        val payload = ProjectFileExtractor.extractDetailed(withTrailingCommas, preferNativeAndroid = false)
+        assertNotNull(payload)
+        assertFalse(payload!!.isTruncated)
+        assertEquals(1, payload.files.size)
+        assertEquals("Notes app", payload.summary)
+    }
+
+    @Test
+    fun extractsUnlabeledWebHtmlCssAndJsFencesTogether() {
+        val raw = """
+            Here is your responsive calculator web app:
+
+            ```html
+            <!DOCTYPE html>
+            <html><head><link rel="stylesheet" href="style.css"></head><body><div id="calc"></div><script src="script.js"></script></body></html>
+            ```
+
+            ```css
+            #calc { display: grid; gap: 8px; }
+            ```
+
+            ```javascript
+            document.getElementById('calc').dataset.ready = 'true';
+            ```
+        """.trimIndent()
+
+        val extracted = ProjectFileExtractor.extractProjectFiles(raw, preferNativeAndroid = false)
+        assertNotNull(extracted)
+        assertTrue(extracted!!.containsKey("index.html"))
+        assertTrue(extracted.containsKey("style.css"))
+        assertTrue(extracted.containsKey("script.js"))
+    }
+
+    @Test
+    fun mergeExtractedFilesPreservesStyleAndScriptWhenOnlyIndexHtmlIsEdited() {
+        val existingWeb = mapOf(
+            "index.html" to "<!DOCTYPE html><html><body><h1>Old</h1></body></html>",
+            "style.css" to "body { background: #111; }",
+            "script.js" to "console.log('keep me');"
+        )
+        val htmlOnlyEdit = mapOf(
+            "index.html" to "<!DOCTYPE html><html><body><h1>Updated</h1></body></html>"
+        )
+
+        val merged = ProjectFileExtractor.mergeExtractedFiles(
+            currentFiles = existingWeb,
+            extractedFiles = htmlOnlyEdit,
+            isFreshAppRequest = false
+        )
+        assertEquals(3, merged.size)
+        assertEquals("<!DOCTYPE html><html><body><h1>Updated</h1></body></html>", merged["index.html"])
+        assertEquals("body { background: #111; }", merged["style.css"])
+        assertEquals("console.log('keep me');", merged["script.js"])
+    }
+
+    @Test
+    fun isEditExistingRequestIdentifiesEditsWithoutFlaggingFreshBuilds() {
+        assertTrue(ProjectFileExtractor.isEditExistingRequest("Fix the equal button layout"))
+        assertTrue(ProjectFileExtractor.isEditExistingRequest("Add a dark mode toggle"))
+        assertFalse(ProjectFileExtractor.isEditExistingRequest("Start over with a new app from scratch"))
+        assertFalse(ProjectFileExtractor.isEditExistingRequest("Scientific calculator"))
+    }
+
+    @Test
+    fun extractsJsonObjectFileMapAndDetectsWebTargetSwitchesCleanly() {
+        val existingNative = mapOf(
+            "app/src/main/java/com/example/old/MainActivity.kt" to "package com.example.old\nclass MainActivity",
+            "app/src/main/AndroidManifest.xml" to "<manifest/>"
+        )
+        assertTrue(ProjectFileExtractor.isNewAppRequest("Create calculator app", existingNative))
+
+        val reactFiles = mapOf(
+            "src/App.tsx" to "export default function App() { return <div>Calc</div>; }",
+            "src/main.tsx" to "import App from './App'; export default App;"
+        )
+        val mergedAfterSwitch = ProjectFileExtractor.mergeExtractedFiles(
+            currentFiles = existingNative,
+            extractedFiles = reactFiles,
+            isFreshAppRequest = false
+        )
+        assertEquals(reactFiles, mergedAfterSwitch)
+
+        val updatedMainActivity = mapOf(
+            "app/src/main/java/com/example/calc/MainActivity.kt" to "package com.example.calc\nclass MainActivity"
+        )
+        val mergedNative = ProjectFileExtractor.mergeExtractedFiles(
+            currentFiles = existingNative,
+            extractedFiles = updatedMainActivity,
+            isFreshAppRequest = false
+        )
+        assertFalse(mergedNative.containsKey("app/src/main/java/com/example/old/MainActivity.kt"))
+        assertTrue(mergedNative.containsKey("app/src/main/java/com/example/calc/MainActivity.kt"))
+
+        val jsonObjectMapResponse = """
+            {
+              "summary": "Calculator object map",
+              "files": {
+                "index.html": "<!DOCTYPE html><html><body>Calc</body></html>",
+                "style.css": { "content": "body { margin: 0; }" }
+              }
+            }
+        """.trimIndent()
+        val parsed = ProjectFileExtractor.extractProjectFiles(jsonObjectMapResponse, preferNativeAndroid = false)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.containsKey("index.html"))
+        assertEquals("body { margin: 0; }", parsed["style.css"])
+
+        // Subfolder non-assets index.html classifies as web, while app/src/main/assets/index.html stays native Android
+        assertFalse(
+            ApkBuilder.isNativeAndroidProject(
+                mapOf(
+                    "web/index.html" to "<html></html>",
+                    "helper.kt" to "fun helper() {}"
+                )
+            )
+        )
+        assertTrue(
+            ApkBuilder.isNativeAndroidProject(
+                mapOf(
+                    "app/src/main/java/com/demo/MainActivity.kt" to "class MainActivity",
+                    "app/src/main/assets/index.html" to "<html></html>"
+                )
+            )
+        )
+    }
 }

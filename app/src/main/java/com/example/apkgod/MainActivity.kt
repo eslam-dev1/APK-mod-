@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -57,6 +58,8 @@ import com.example.apkgod.data.FirestoreWorkspaceRepository
 import com.example.apkgod.data.ModelDiscoveryService
 import com.example.apkgod.data.ProviderType
 import com.example.apkgod.ui.AiFixBottomSheet
+import com.example.apkgod.ui.AiInstructionsBottomSheet
+import com.example.apkgod.ui.AiPatchDiffDialog
 import com.example.apkgod.ui.ApkBuildDialog
 import com.example.apkgod.ui.ApkExportProgressCard
 import com.example.apkgod.ui.ChatScreen
@@ -70,16 +73,17 @@ import com.example.apkgod.ui.MainTopBar
 import com.example.apkgod.ui.ModelSelectorBottomSheet
 import com.example.apkgod.ui.OfflineLlmTabScreen
 import com.example.apkgod.ui.PreviewScreen
-import com.example.apkgod.ui.PromptTemplatesScreen
 import com.example.apkgod.ui.ProjectExportHelper
+import com.example.apkgod.ui.ResizableSplitWorkspace
 import com.example.apkgod.ui.ResponsiveLayoutWrapper
 import com.example.apkgod.ui.SettingsScreen
 import com.example.apkgod.ui.SplashOverlay
 import com.example.apkgod.ui.StudioDesignerScreen
 import com.example.apkgod.ui.TerminalScreen
+import com.example.apkgod.ui.WorkspaceCheckpointsSheet
 import com.example.apkgod.ui.WorkspaceExportBottomSheet
 import com.example.apkgod.ui.ComposeGeneratorScreen
-import com.example.apkgod.ui.WorkspaceHubScreen
+import com.example.apkgod.ui.CodeSyntaxHighlighter
 import com.example.apkgod.ui.rememberAdaptiveDisplaySpec
 import com.example.apkgod.ui.theme.ApkGodTheme
 import com.example.apkgod.ui.theme.LocalAppAccentPalette
@@ -89,6 +93,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.lang.ref.WeakReference
 
 private const val BUILD_NOTIFICATION_CHANNEL_ID = "apk_build_status"
 
@@ -99,23 +104,44 @@ private data class NavTabItem(
     val testTag: String
 )
 
-private val HUB_SUB_TABS = setOf(
+private val SUB_ROUTE_TABS = setOf(
     MainViewModel.TAB_STUDIO,
-    MainViewModel.TAB_TEMPLATES,
     MainViewModel.TAB_OFFLINE_LLM,
     MainViewModel.TAB_CONSOLE,
-    MainViewModel.TAB_COMPOSE_GEN
+    MainViewModel.TAB_COMPOSE_GEN,
+    MainViewModel.TAB_SETTINGS
 )
 
 private val NAV_TABS = listOf(
-    NavTabItem(MainViewModel.TAB_CHAT, "Chat", Icons.AutoMirrored.Filled.Message, "nav_tab_chat"),
+    NavTabItem(MainViewModel.TAB_CHAT, "Build", Icons.AutoMirrored.Filled.Message, "nav_tab_chat"),
     NavTabItem(MainViewModel.TAB_PREVIEW, "Preview", Icons.Default.Visibility, "nav_tab_preview"),
-    NavTabItem(MainViewModel.TAB_CODE, "Code", Icons.Default.Code, "nav_tab_code"),
-    NavTabItem(MainViewModel.TAB_HUB, "Hub", Icons.Default.Widgets, "nav_tab_hub"),
-    NavTabItem(MainViewModel.TAB_SETTINGS, "Settings", Icons.Default.Settings, "nav_tab_settings")
+    NavTabItem(MainViewModel.TAB_CODE, "Code", Icons.Default.Code, "nav_tab_code")
 )
 
 class MainActivity : ComponentActivity() {
+    private var activeViewModelRef: WeakReference<MainViewModel>? = null
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            CodeSyntaxHighlighter.clearCache()
+            val severe = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            activeViewModelRef?.get()?.trimMemoryForPressure(severe)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        CodeSyntaxHighlighter.clearCache()
+        activeViewModelRef?.get()?.trimMemoryForPressure(severe = true)
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,7 +152,7 @@ class MainActivity : ComponentActivity() {
             val app = LocalContext.current.applicationContext as Application
             val uid = "local_user"
             key(uid) {
-                val firestoreRepository = FirestoreWorkspaceRepository(null, null)
+                val firestoreRepository = remember { FirestoreWorkspaceRepository(null, null) }
                 val viewModel: MainViewModel = viewModel(
                     key = uid,
                     factory = viewModelFactory {
@@ -139,19 +165,20 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 )
-                val selectedTab by viewModel.selectedTab.collectAsState()
-                val aiSettings by viewModel.aiSettings.collectAsState()
-                val selectedProvider by viewModel.selectedProvider.collectAsState()
-                val selectedModel by viewModel.selectedModel.collectAsState()
-                val sessions by viewModel.sessions.collectAsState()
-                val currentSessionId by viewModel.currentSessionId.collectAsState()
-                val projectFiles by viewModel.projectFiles.collectAsState()
-                val apkBuildState by viewModel.apkBuildState.collectAsState()
-                val discoveredModels by viewModel.discoveredModels.collectAsState()
-                val detectedModels by viewModel.detectedModels.collectAsState()
-                val refreshingProviders by viewModel.refreshingProviders.collectAsState()
-                val discoveryErrors by viewModel.discoveryErrors.collectAsState()
-                val loadedLocalModelName by viewModel.loadedLocalModelName.collectAsState()
+                SideEffect { activeViewModelRef = WeakReference(viewModel) }
+                val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+                val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
+                val selectedProvider by viewModel.selectedProvider.collectAsStateWithLifecycle()
+                val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+                val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+                val currentSessionId by viewModel.currentSessionId.collectAsStateWithLifecycle()
+                val projectFiles by viewModel.projectFiles.collectAsStateWithLifecycle()
+                val apkBuildState by viewModel.apkBuildState.collectAsStateWithLifecycle()
+                val discoveredModels by viewModel.discoveredModels.collectAsStateWithLifecycle()
+                val detectedModels by viewModel.detectedModels.collectAsStateWithLifecycle()
+                val refreshingProviders by viewModel.refreshingProviders.collectAsStateWithLifecycle()
+                val discoveryErrors by viewModel.discoveryErrors.collectAsStateWithLifecycle()
+                val loadedLocalModelName by viewModel.loadedLocalModelName.collectAsStateWithLifecycle()
                 val activeFailoverEvent by viewModel.activeFailoverEvent.collectAsStateWithLifecycle()
 
                 ApkGodTheme(
@@ -166,27 +193,27 @@ class MainActivity : ComponentActivity() {
                         var showSessionsSheet by remember { mutableStateOf(false) }
                         var showModelSelectorSheet by remember { mutableStateOf(false) }
                         var showOverflowMenu by remember { mutableStateOf(false) }
+                        var showCheckpointsSheet by remember { mutableStateOf(false) }
                         var showSplash by remember { mutableStateOf(true) }
-                        val totalErrors by viewModel.totalErrorCount.collectAsState()
-                        val compilationStatus by viewModel.compilationStatus.collectAsState()
+                        val totalErrors by viewModel.totalErrorCount.collectAsStateWithLifecycle()
+                        val compilationStatus by viewModel.compilationStatus.collectAsStateWithLifecycle()
                         val aiFixState by viewModel.aiFixState.collectAsStateWithLifecycle()
+                        val pendingAiPatch by viewModel.pendingAiPatch.collectAsStateWithLifecycle()
+                        val inspectedDiffPatch by viewModel.inspectedDiffPatch.collectAsStateWithLifecycle()
+                        val checkpoints by viewModel.checkpoints.collectAsStateWithLifecycle()
                         val consoleBadgeErrors = totalErrors + compilationStatus.errorCount
                         val snackbarHostState = remember { SnackbarHostState() }
                         val coroutineScope = rememberCoroutineScope()
                         val context = LocalContext.current
                         val haptic = LocalHapticFeedback.current
 
-                        val isHubSubRoute = selectedTab in HUB_SUB_TABS
+                        val isSubRoute = selectedTab in SUB_ROUTE_TABS
                         BackHandler(enabled = selectedTab != MainViewModel.TAB_CHAT) {
-                            if (isHubSubRoute) {
-                                viewModel.selectTab(MainViewModel.TAB_HUB)
-                            } else {
-                                viewModel.selectTab(MainViewModel.TAB_CHAT)
-                            }
+                            viewModel.selectTab(MainViewModel.TAB_CHAT)
                         }
 
-                        val lastCompiledApk by viewModel.lastCompiledApk.collectAsState()
-                        val apkExportProgress by viewModel.apkExportProgress.collectAsState()
+                        val lastCompiledApk by viewModel.lastCompiledApk.collectAsStateWithLifecycle()
+                        val apkExportProgress by viewModel.apkExportProgress.collectAsStateWithLifecycle()
                         var pendingApkDownloadBytes by remember { mutableStateOf<ByteArray?>(null) }
                         var pendingApkDownloadFile by remember { mutableStateOf<File?>(null) }
                         var pendingApkDownloadName by remember { mutableStateOf("ai-apkbuild-app.apk") }
@@ -213,13 +240,20 @@ class MainActivity : ComponentActivity() {
                                                 fileName = fileName,
                                                 onProgress = { viewModel.updateApkExportProgress(it) }
                                             )
-                                        } else {
+                                        } else if (file != null) {
                                             ProjectExportHelper.saveApkFileToUri(
                                                 context = context,
                                                 uri = uri,
-                                                sourceFile = file!!,
+                                                sourceFile = file,
                                                 fileName = fileName,
                                                 onProgress = { viewModel.updateApkExportProgress(it) }
+                                            )
+                                        } else {
+                                            return@withContext com.example.apkgod.ui.ApkDownloadOutcome(
+                                                success = false,
+                                                fileName = fileName,
+                                                message = "No APK source available to export.",
+                                                savedToDownloads = false
                                             )
                                         }
                                     }
@@ -232,14 +266,18 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        val showWorkspaceExportSheet by viewModel.showWorkspaceExportSheet.collectAsState()
-                        val showProjectImportSheet by viewModel.showProjectImportSheet.collectAsState()
-                        val projectImportInitialMode by viewModel.projectImportInitialMode.collectAsState()
-                        val isImportingProject by viewModel.isImportingProject.collectAsState()
-                        val importError by viewModel.importError.collectAsState()
-                        val lastImportReport by viewModel.lastImportReport.collectAsState()
-                        val showCompilerLogAutoFixDialog by viewModel.showCompilerLogAutoFixDialog.collectAsState()
-                        val splitPreviewEnabled by viewModel.splitPreviewEnabled.collectAsState()
+                        val showWorkspaceExportSheet by viewModel.showWorkspaceExportSheet.collectAsStateWithLifecycle()
+                        val showProjectImportSheet by viewModel.showProjectImportSheet.collectAsStateWithLifecycle()
+                        val projectImportInitialMode by viewModel.projectImportInitialMode.collectAsStateWithLifecycle()
+                        val isImportingProject by viewModel.isImportingProject.collectAsStateWithLifecycle()
+                        val importError by viewModel.importError.collectAsStateWithLifecycle()
+                        val lastImportReport by viewModel.lastImportReport.collectAsStateWithLifecycle()
+                        val showCompilerLogAutoFixDialog by viewModel.showCompilerLogAutoFixDialog.collectAsStateWithLifecycle()
+                        val showAiInstructionsSheet by viewModel.showAiInstructionsSheet.collectAsStateWithLifecycle()
+                        val splitPreviewEnabled by viewModel.splitPreviewEnabled.collectAsStateWithLifecycle()
+                        val splitRatio by viewModel.splitRatio.collectAsStateWithLifecycle()
+                        val splitPanesSwapped by viewModel.splitPanesSwapped.collectAsStateWithLifecycle()
+                        val splitAxisMode by viewModel.splitAxisMode.collectAsStateWithLifecycle()
                         var pendingZipDownloadBytes by remember { mutableStateOf<ByteArray?>(null) }
                         var pendingZipDownloadName by remember { mutableStateOf("workspace.zip") }
                         val saveZipLauncher = rememberLauncherForActivityResult(
@@ -292,6 +330,20 @@ class MainActivity : ComponentActivity() {
                                     message = message,
                                     isSuccess = isSuccess
                                 )
+                            }
+                        }
+
+                        val latestIsCompact by rememberUpdatedState(adaptiveSpec.isCompactWidth)
+                        val latestSelectedTab by rememberUpdatedState(selectedTab)
+                        val latestSplitEnabled by rememberUpdatedState(splitPreviewEnabled)
+                        LaunchedEffect(viewModel) {
+                            viewModel.autoAppliedBuildEvent.collect { isFreshApp ->
+                                if (!latestIsCompact &&
+                                    !latestSplitEnabled &&
+                                    (isFreshApp || latestSelectedTab == MainViewModel.TAB_CHAT)
+                                ) {
+                                    viewModel.setSplitPreviewEnabled(true)
+                                }
                             }
                         }
 
@@ -360,6 +412,41 @@ class MainActivity : ComponentActivity() {
                                 viewModel.dismissAiFix()
                                 viewModel.selectTab(MainViewModel.TAB_PREVIEW)
                             }
+                        )
+
+                        AiPatchDiffDialog(
+                            patch = pendingAiPatch,
+                            onApplySelected = { selectedPaths ->
+                                viewModel.applyPendingAiPatch(selectedPaths)
+                            },
+                            onDismiss = { viewModel.dismissPendingAiPatch() },
+                            isInspectOnly = false
+                        )
+
+                        AiPatchDiffDialog(
+                            patch = inspectedDiffPatch,
+                            onApplySelected = { selectedPaths ->
+                                viewModel.reapplyInspectedDiff(selectedPaths)
+                            },
+                            onDismiss = { viewModel.dismissInspectedDiff() },
+                            isInspectOnly = true
+                        )
+
+                        WorkspaceCheckpointsSheet(
+                            isVisible = showCheckpointsSheet,
+                            checkpoints = checkpoints,
+                            onInspectDiff = { cpId -> viewModel.inspectCheckpointDiff(cpId) },
+                            onRestoreVersion = { cpId -> viewModel.restoreCheckpoint(cpId, toBeforeState = false) },
+                            onUndoVersion = { cpId -> viewModel.restoreCheckpoint(cpId, toBeforeState = true) },
+                            onDismiss = { showCheckpointsSheet = false }
+                        )
+
+                        AiInstructionsBottomSheet(
+                            isVisible = showAiInstructionsSheet,
+                            currentInstructions = aiSettings.customSystemInstructions,
+                            projectTargetType = aiSettings.projectTargetType,
+                            onSave = { updated: String -> viewModel.setCustomSystemInstructions(updated) },
+                            onDismiss = { viewModel.dismissAiInstructionsSheet() }
                         )
 
                         CompilerLogAutoFixSheet(
@@ -465,11 +552,21 @@ class MainActivity : ComponentActivity() {
                                     openShareSheet = false
                                 )
                             },
-                            onBuildRemoteApk = { appName, packageId, serverUrl ->
+                            onBuildRemoteApk = { appName, packageId, serverUrl, buildType ->
                                 viewModel.buildApkViaLocalServer(
                                     appTitle = appName,
                                     applicationId = packageId,
-                                    serverUrlOverride = serverUrl
+                                    serverUrlOverride = serverUrl,
+                                    buildType = buildType
+                                )
+                            },
+                            onRunGitHubCloudBuild = { appName, packageId, repo, branch, token ->
+                                viewModel.buildApkViaGitHubActions(
+                                    appTitle = appName,
+                                    applicationId = packageId,
+                                    repoInput = repo,
+                                    branchInput = branch,
+                                    token = token
                                 )
                             },
                             onCancelBuild = { viewModel.cancelApkBuild() },
@@ -570,11 +667,9 @@ class MainActivity : ComponentActivity() {
                                         MainViewModel.TAB_PREVIEW -> "Preview"
                                         MainViewModel.TAB_CODE -> "Code"
                                         MainViewModel.TAB_STUDIO -> "Icon & Splash Studio"
-                                        MainViewModel.TAB_TEMPLATES -> "Prompt Templates"
                                         MainViewModel.TAB_COMPOSE_GEN -> "AI Compose Generator"
                                         MainViewModel.TAB_OFFLINE_LLM -> "Offline LLM Manager"
-                                        MainViewModel.TAB_HUB -> "Workspace Hub"
-                                        MainViewModel.TAB_CONSOLE -> "Integrated Terminal & Build Logs"
+                                        MainViewModel.TAB_CONSOLE -> "Console & Build Logs"
                                         MainViewModel.TAB_SETTINGS -> "Settings"
                                         else -> {
                                             if (isLocal) {
@@ -591,31 +686,32 @@ class MainActivity : ComponentActivity() {
                                     MainTopBar(
                                         selectedTab = selectedTab,
                                         screenSubtitle = screenSubtitle,
-                                        selectedProvider = selectedProvider,
-                                        isLightMode = isLightMode,
                                         isNarrowPhone = adaptiveSpec.isNarrowPhone,
                                         consoleBadgeErrors = consoleBadgeErrors,
                                         showOverflowMenu = showOverflowMenu,
                                         lastCompiledApk = lastCompiledApk,
-                                        isHubSubRoute = isHubSubRoute,
+                                        isSubRoute = isSubRoute,
                                         haptic = haptic,
-                                        onBackFromSubRoute = { viewModel.selectTab(MainViewModel.TAB_HUB) },
+                                        onBackFromSubRoute = { viewModel.selectTab(MainViewModel.TAB_CHAT) },
                                         onTitleClick = {
-                                            if (selectedTab != MainViewModel.TAB_SETTINGS) {
+                                            if (selectedTab == MainViewModel.TAB_CHAT) {
                                                 if (isLocal) {
-                                                    viewModel.selectTab(MainViewModel.TAB_SETTINGS)
+                                                    viewModel.selectTab(MainViewModel.TAB_OFFLINE_LLM)
                                                 } else {
                                                     viewModel.refreshModelsIfStale(selectedProvider)
                                                     showModelSelectorSheet = true
                                                 }
                                             }
                                         },
+                                        onOpenSettings = { viewModel.selectTab(MainViewModel.TAB_SETTINGS) },
                                         onOpenSessions = { showSessionsSheet = true },
                                         onNewChat = {
                                             viewModel.createNewChat()
                                             viewModel.selectTab(MainViewModel.TAB_CHAT)
                                         },
                                         onOpenTerminal = { viewModel.selectTab(MainViewModel.TAB_CONSOLE) },
+                                        onOpenStudio = { viewModel.selectTab(MainViewModel.TAB_STUDIO) },
+                                        onOpenOfflineModels = { viewModel.selectTab(MainViewModel.TAB_OFFLINE_LLM) },
                                         onToggleOverflowMenu = { showOverflowMenu = it },
                                         onOpenBuildApkDialog = { viewModel.openBuildApkDialog() },
                                         onExportApk = {
@@ -644,44 +740,19 @@ class MainActivity : ComponentActivity() {
                                                         snackbarHostState.showSnackbar(outcome.message)
                                                     }
                                                 } else {
-                                                    val installed = withContext(Dispatchers.IO) {
-                                                        ProjectExportHelper.getInstalledAppApkInfo(context)
-                                                    }
-                                                    if (installed == null) {
-                                                        snackbarHostState.showSnackbar("Unable to locate compiled APK on device.")
-                                                    } else {
-                                                        val (apkFile, exportName, _) = installed
-                                                        val outcome = withContext(Dispatchers.IO) {
-                                                            ProjectExportHelper.exportApkFileToDownloads(
-                                                                context = context,
-                                                                sourceFile = apkFile,
-                                                                targetFileName = exportName,
-                                                                onProgress = { viewModel.updateApkExportProgress(it) }
-                                                            )
-                                                        }
-                                                        if (outcome.success) {
-                                                            snackbarHostState.showSnackbar(outcome.message)
-                                                        } else if (outcome.needsSaveAsPicker) {
-                                                            viewModel.clearApkExportProgress()
-                                                            pendingApkDownloadBytes = null
-                                                            pendingApkDownloadFile = apkFile
-                                                            pendingApkDownloadName = exportName
-                                                            pendingApkDownloadCallback = null
-                                                            saveApkLauncher.launch(exportName)
-                                                        } else {
-                                                            snackbarHostState.showSnackbar(outcome.message)
-                                                        }
-                                                    }
+                                                    viewModel.openBuildApkDialog()
+                                                    snackbarHostState.showSnackbar("Compile a project APK first using Build APK.")
                                                 }
                                             }
                                         },
-                                        onLoadSampleNotepad = { viewModel.loadSampleNotepadProject(openBuildDialog = false) },
                                         onOpenWorkspaceExportSheet = { viewModel.openWorkspaceExportSheet() },
                                         onOpenProjectImportSheet = { viewModel.openProjectImportSheet() },
                                         onOpenComposeGenerator = { viewModel.selectTab(MainViewModel.TAB_COMPOSE_GEN) },
-                                        showSplitPreviewToggle = adaptiveSpec.useNavigationRail,
+                                        showSplitPreviewToggle = !isSubRoute,
                                         isSplitPreviewEnabled = splitPreviewEnabled,
-                                        onToggleSplitPreview = { viewModel.toggleSplitPreview() }
+                                        onToggleSplitPreview = { viewModel.toggleSplitPreview() },
+                                        checkpointsCount = checkpoints.size,
+                                        onOpenCheckpoints = { showCheckpointsSheet = true }
                                     )
                                 },
                                 bottomBar = {
@@ -719,13 +790,12 @@ class MainActivity : ComponentActivity() {
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         NAV_TABS.forEach { tab ->
-                                                            val isSelected = selectedTab == tab.index ||
-                                                                (tab.index == MainViewModel.TAB_HUB && isHubSubRoute)
+                                                            val isSelected = selectedTab == tab.index
                                                             val pillColor = if (isSelected) {
                                                                 if (isLightMode) {
                                                                     accentPalette.softBox.copy(alpha = 0.78f)
                                                                 } else {
-                                                                    accentPalette.primary.copy(alpha = 0.16f)
+                                                                    accentPalette.primary.copy(alpha = 0.14f)
                                                                 }
                                                             } else {
                                                                 Color.Transparent
@@ -735,15 +805,13 @@ class MainActivity : ComponentActivity() {
                                                             } else {
                                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                                             }
-                                                            val showHubAlertBadge =
-                                                                tab.index == MainViewModel.TAB_HUB && consoleBadgeErrors > 0
 
                                                             Column(
                                                                 modifier = Modifier
                                                                     .weight(1f)
-                                                                    .heightIn(min = 58.dp)
-                                                                    .padding(vertical = 3.dp, horizontal = 1.dp)
-                                                                    .clip(RoundedCornerShape(14.dp))
+                                                                    .heightIn(min = 56.dp)
+                                                                    .padding(vertical = 3.dp, horizontal = 4.dp)
+                                                                    .clip(RoundedCornerShape(12.dp))
                                                                     .background(pillColor)
                                                                     .clickable {
                                                                         if (selectedTab != tab.index) {
@@ -751,30 +819,17 @@ class MainActivity : ComponentActivity() {
                                                                             viewModel.selectTab(tab.index)
                                                                         }
                                                                     }
-                                                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                                                                    .padding(vertical = 6.dp, horizontal = 8.dp)
                                                                     .testTag(tab.testTag),
                                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                                 verticalArrangement = Arrangement.Center
                                                             ) {
-                                                                BadgedBox(
-                                                                    badge = {
-                                                                        if (showHubAlertBadge) {
-                                                                            Badge(
-                                                                                containerColor = MaterialTheme.colorScheme.error,
-                                                                                contentColor = MaterialTheme.colorScheme.onError
-                                                                            ) {
-                                                                                Text("${consoleBadgeErrors.coerceAtMost(99)}", fontSize = 9.sp)
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                ) {
-                                                                    Icon(
-                                                                        imageVector = tab.icon,
-                                                                        contentDescription = tab.label,
-                                                                        tint = if (showHubAlertBadge && !isSelected) MaterialTheme.colorScheme.error else contentColor,
-                                                                        modifier = Modifier.size(tabIconSize)
-                                                                    )
-                                                                }
+                                                                Icon(
+                                                                    imageVector = tab.icon,
+                                                                    contentDescription = tab.label,
+                                                                    tint = contentColor,
+                                                                    modifier = Modifier.size(tabIconSize)
+                                                                )
                                                                 Spacer(modifier = Modifier.height(2.dp))
                                                                 Text(
                                                                     text = tab.label,
@@ -831,11 +886,8 @@ class MainActivity : ComponentActivity() {
                                             )
                                             Spacer(modifier = Modifier.weight(1f))
                                             NAV_TABS.forEach { tab ->
-                                                val showHubAlertBadge =
-                                                    tab.index == MainViewModel.TAB_HUB && consoleBadgeErrors > 0
                                                 NavigationRailItem(
-                                                    selected = selectedTab == tab.index ||
-                                                        (tab.index == MainViewModel.TAB_HUB && isHubSubRoute),
+                                                    selected = selectedTab == tab.index,
                                                     onClick = {
                                                         if (selectedTab != tab.index) {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -843,20 +895,7 @@ class MainActivity : ComponentActivity() {
                                                         }
                                                     },
                                                     icon = {
-                                                        BadgedBox(
-                                                            badge = {
-                                                                if (showHubAlertBadge) {
-                                                                    Badge(
-                                                                        containerColor = MaterialTheme.colorScheme.error,
-                                                                        contentColor = MaterialTheme.colorScheme.onError
-                                                                    ) {
-                                                                        Text("${consoleBadgeErrors.coerceAtMost(99)}", fontSize = 9.sp)
-                                                                    }
-                                                                }
-                                                            }
-                                                        ) {
-                                                            Icon(tab.icon, contentDescription = tab.label)
-                                                        }
+                                                        Icon(tab.icon, contentDescription = tab.label)
                                                     },
                                                     label = { Text(tab.label, maxLines = 1) },
                                                     colors = railColors,
@@ -875,47 +914,46 @@ class MainActivity : ComponentActivity() {
                                         contentAlignment = Alignment.TopCenter
                                     ) { paneSpec ->
                                         val isSplitActive = splitPreviewEnabled &&
-                                            adaptiveSpec.useNavigationRail &&
                                             (selectedTab == MainViewModel.TAB_CHAT || selectedTab == MainViewModel.TAB_CODE)
 
                                         if (isSplitActive) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .testTag("split_workbench_container")
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .fillMaxHeight()
-                                                ) {
+                                            ResizableSplitWorkspace(
+                                                splitRatio = splitRatio,
+                                                isSwapped = splitPanesSwapped,
+                                                axisMode = splitAxisMode,
+                                                primaryLabel = if (selectedTab == MainViewModel.TAB_CHAT) "Build" else "Code",
+                                                secondaryLabel = "Preview",
+                                                onSplitRatioChange = { viewModel.setSplitRatio(it) },
+                                                onResetRatio = { viewModel.resetSplitRatio() },
+                                                onSwapPanes = { viewModel.swapSplitPanes() },
+                                                onCycleAxisMode = { viewModel.cycleSplitAxisMode() },
+                                                onCloseSplit = { viewModel.setSplitPreviewEnabled(false) },
+                                                primaryPane = { paneModifier ->
                                                     if (selectedTab == MainViewModel.TAB_CHAT) {
                                                         ChatScreen(
                                                             viewModel = viewModel,
                                                             onOpenSettings = { viewModel.selectTab(MainViewModel.TAB_SETTINGS) },
-                                                            modifier = Modifier.fillMaxSize()
+                                                            modifier = paneModifier
                                                         )
                                                     } else {
                                                         CodeScreen(
                                                             viewModel = viewModel,
                                                             onOpenTerminal = { viewModel.selectTab(MainViewModel.TAB_CONSOLE) },
-                                                            modifier = Modifier.fillMaxSize()
+                                                            isSplitPreviewActive = true,
+                                                            onOpenCheckpoints = { showCheckpointsSheet = true },
+                                                            modifier = paneModifier
                                                         )
                                                     }
-                                                }
-                                                VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .fillMaxHeight()
-                                                        .testTag("split_preview_pane")
-                                                ) {
+                                                },
+                                                secondaryPane = { paneModifier ->
                                                     PreviewScreen(
                                                         viewModel = viewModel,
-                                                        modifier = Modifier.fillMaxSize()
+                                                        isCompactSplitPane = true,
+                                                        modifier = paneModifier
                                                     )
-                                                }
-                                            }
+                                                },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
                                         } else {
                                             when (selectedTab) {
                                                 MainViewModel.TAB_CHAT -> ChatScreen(
@@ -932,21 +970,9 @@ class MainActivity : ComponentActivity() {
                                                 MainViewModel.TAB_CODE -> CodeScreen(
                                                     viewModel = viewModel,
                                                     onOpenTerminal = { viewModel.selectTab(MainViewModel.TAB_CONSOLE) },
+                                                    onOpenCheckpoints = { showCheckpointsSheet = true },
                                                     modifier = Modifier.fillMaxSize()
                                                 )
-                                            MainViewModel.TAB_HUB -> WorkspaceHubScreen(
-                                                viewModel = viewModel,
-                                                onOpenTemplates = { viewModel.selectTab(MainViewModel.TAB_TEMPLATES) },
-                                                onOpenStudio = { viewModel.selectTab(MainViewModel.TAB_STUDIO) },
-                                                onOpenOfflineModels = { viewModel.selectTab(MainViewModel.TAB_OFFLINE_LLM) },
-                                                onOpenTerminal = { viewModel.selectTab(MainViewModel.TAB_CONSOLE) },
-                                                onOpenBuildDialog = { viewModel.openBuildApkDialog() },
-                                                onOpenSettings = { viewModel.selectTab(MainViewModel.TAB_SETTINGS) },
-                                                onOpenComposeGenerator = { viewModel.selectTab(MainViewModel.TAB_COMPOSE_GEN) },
-                                                modifier = Modifier
-                                                    .widthIn(max = paneSpec.contentMaxWidthDp.dp)
-                                                    .fillMaxSize()
-                                            )
                                             MainViewModel.TAB_COMPOSE_GEN -> ComposeGeneratorScreen(
                                                 viewModel = viewModel,
                                                 onOpenSettings = { viewModel.selectTab(MainViewModel.TAB_SETTINGS) },
@@ -958,12 +984,6 @@ class MainActivity : ComponentActivity() {
                                             MainViewModel.TAB_STUDIO -> StudioDesignerScreen(
                                                 viewModel = viewModel,
                                                 modifier = Modifier.fillMaxSize()
-                                            )
-                                            MainViewModel.TAB_TEMPLATES -> PromptTemplatesScreen(
-                                                viewModel = viewModel,
-                                                modifier = Modifier
-                                                    .widthIn(max = paneSpec.contentMaxWidthDp.dp)
-                                                    .fillMaxSize()
                                             )
                                             MainViewModel.TAB_OFFLINE_LLM -> OfflineLlmTabScreen(
                                                 viewModel = viewModel,

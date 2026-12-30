@@ -99,11 +99,11 @@ fun SettingsScreen(
     var topP by remember { mutableFloatStateOf(currentSettings.topP) }
     var localBuildServerUrl by remember { mutableStateOf(currentSettings.localBuildServerUrl) }
     var localModelPath by remember { mutableStateOf(currentSettings.localModelPath) }
+    var customSystemInstructions by remember { mutableStateOf(currentSettings.customSystemInstructions) }
 
     var hasPendingTextDraft by remember { mutableStateOf(false) }
     var saveStatus by remember { mutableStateOf(SettingsSaveStatus.SAVED) }
 
-    var failoverSimulationMessage by remember { mutableStateOf<String?>(null) }
     var backupApiKeys by remember { mutableStateOf(currentSettings.backupApiKeys) }
     val keyValidationStates = remember { mutableStateMapOf<ProviderType, ApiKeyVerificationResult>() }
     val backupKeyValidationStates = remember { mutableStateMapOf<String, ApiKeyVerificationResult>() }
@@ -142,12 +142,15 @@ fun SettingsScreen(
         accentColor = base.accentColor,
         editorTheme = base.editorTheme,
         autoSaveEnabled = base.autoSaveEnabled,
+        autoApplyAiChanges = base.autoApplyAiChanges,
         buildNotificationsEnabled = base.buildNotificationsEnabled,
+        lowRamMode = base.lowRamMode,
         localBuildServerUrl = localBuildServerUrl,
         localModelPath = localModelPath,
         projectTargetType = base.projectTargetType,
         failoverPriorities = base.failoverPriorities,
-        backupApiKeys = backupApiKeys
+        backupApiKeys = backupApiKeys,
+        customSystemInstructions = customSystemInstructions
     )
 
     fun commitImmediately() {
@@ -172,10 +175,11 @@ fun SettingsScreen(
             localBuildServerUrl = currentSettings.localBuildServerUrl
             localModelPath = currentSettings.localModelPath
             backupApiKeys = currentSettings.backupApiKeys
+            customSystemInstructions = currentSettings.customSystemInstructions
         }
     }
 
-    // Debounced auto-save for text inputs (API keys, manual model ID, remote build URL)
+    // Debounced auto-save for text inputs (API keys, manual model ID, remote build URL, AI instructions)
     LaunchedEffect(
         hasPendingTextDraft,
         geminiKey,
@@ -183,7 +187,8 @@ fun SettingsScreen(
         openRouterKey,
         openAiKey,
         modelName,
-        localBuildServerUrl
+        localBuildServerUrl,
+        customSystemInstructions
     ) {
         if (hasPendingTextDraft) {
             saveStatus = SettingsSaveStatus.SAVING
@@ -445,17 +450,6 @@ fun SettingsScreen(
                         commitImmediately()
                         viewModel.showToast("Auto-tuned parameters for your device & model")
                     },
-                    failoverSimulationMessage = failoverSimulationMessage,
-                    onSimulateRateLimitFailover = {
-                        val next = viewModel.simulateRateLimitFailover(selectedProvider)
-                        if (!next.isNullOrBlank()) {
-                            modelName = next
-                            failoverSimulationMessage = "Simulated 429 -> auto-switched to $next"
-                            commitImmediately()
-                        } else {
-                            failoverSimulationMessage = "No other free models available to failover to"
-                        }
-                    },
                     localModels = localModels,
                     localModelPath = localModelPath,
                     loadedModelName = loadedModelName,
@@ -477,6 +471,16 @@ fun SettingsScreen(
                     failoverPriorities = currentSettings.failoverPriorities,
                     onUpdatePriorities = { sequence ->
                         viewModel.updateFailoverPriorities(selectedProvider, sequence)
+                        commitImmediately()
+                    },
+                    customSystemInstructions = customSystemInstructions,
+                    onCustomSystemInstructionsChange = { value ->
+                        customSystemInstructions = value.take(4000)
+                        hasPendingTextDraft = true
+                        saveStatus = SettingsSaveStatus.SAVING
+                    },
+                    onClearCustomSystemInstructions = {
+                        customSystemInstructions = ""
                         commitImmediately()
                     },
                     expandAdvancedSignal = aiAdvancedExpandSignal,
@@ -502,6 +506,8 @@ fun SettingsScreen(
                 BuildStorageSettingsPage(
                     autoSaveEnabled = currentSettings.autoSaveEnabled,
                     onAutoSaveChange = { viewModel.setAutoSaveEnabled(it) },
+                    autoApplyAiChanges = currentSettings.autoApplyAiChanges,
+                    onAutoApplyAiChangesChange = { viewModel.setAutoApplyAiChanges(it) },
                     buildNotificationsEnabled = currentSettings.buildNotificationsEnabled,
                     onBuildNotificationsChange = { checked ->
                         if (!checked) {
@@ -517,6 +523,8 @@ fun SettingsScreen(
                             viewModel.setBuildNotificationsEnabled(true)
                         }
                     },
+                    lowRamMode = currentSettings.lowRamMode,
+                    onLowRamModeChange = { viewModel.setLowRamMode(it) },
                     localBuildServerUrl = localBuildServerUrl,
                     onLocalBuildServerUrlChange = { url ->
                         localBuildServerUrl = url

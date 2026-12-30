@@ -50,7 +50,8 @@ class ApkBuilderTermuxTest {
                       "gradle": "/data/data/com.termux/files/usr/bin/gradle",
                       "aapt2": "/data/data/com.termux/files/usr/bin/aapt2",
                       "android_sdk_root": "/data/data/com.termux/files/home/android-sdk",
-                      "java": "openjdk version 17"
+                      "java": "openjdk version 17",
+                      "release_signing_ready": true
                     }
                 """.trimIndent().toByteArray(Charsets.UTF_8)
                 exchange.responseHeaders.add("Content-Type", "application/json")
@@ -66,8 +67,10 @@ class ApkBuilderTermuxTest {
             assertEquals("aarch64", health.architecture)
             assertTrue(health.gradleReady)
             assertTrue(health.aapt2Path.endsWith("/aapt2"))
+            assertTrue(health.releaseSigningReady)
             assertTrue(health.message.contains("Termux local server ready"))
             assertTrue(health.message.contains("aapt2 OK"))
+            assertTrue(health.message.contains("Release signing ready"))
         } finally {
             server.stop(0)
         }
@@ -83,6 +86,13 @@ class ApkBuilderTermuxTest {
         assertTrue(py.contains("-Xmx{xmx}"))
         assertTrue(py.contains("'/health'"))
         assertTrue(py.contains("safe_extract_zip"))
+        assertTrue(py.contains("build_type"))
+        assertTrue(py.contains("KEYSTORE_PATH"))
+        assertTrue(py.contains("STORE_PASSWORD"))
+        assertTrue(py.contains("KEY_ALIAS"))
+        assertTrue(py.contains("KEY_PASSWORD"))
+        assertTrue(py.contains("assembleRelease"))
+        assertFalse(py.contains("local.properties"))
 
         val setup = ApkBuilder.TERMUX_SETUP_SCRIPT
         assertTrue(setup.contains("openjdk-17"))
@@ -96,5 +106,11 @@ class ApkBuilderTermuxTest {
     fun settingsSearchFindsTermuxBuildServerEntry() {
         val results = SettingsSearchCatalog.filter("termux")
         assertTrue(results.any { it.id == "build_server_url" })
+    }
+
+    @Test
+    fun settingsSearchFindsLowRamModeEntry() {
+        val results = SettingsSearchCatalog.filter("low ram")
+        assertTrue(results.any { it.id == "build_low_ram_mode" })
     }
 }

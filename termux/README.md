@@ -21,6 +21,19 @@ Then in **Ai ApkBuild**:
 
 > Keep Termux running in the background (you can acquire Termux wakelock from the notification shade) while triggering builds inside **Ai ApkBuild**.
 
+### Optional: Signed Release APKs via Termux Server
+To build signed release APKs (`build_type=release`), export these environment variables before starting `server.py` (never hardcode secrets in scripts):
+
+```bash
+export KEYSTORE_PATH="$HOME/my-upload-key.jks"
+export STORE_PASSWORD="..."
+export KEY_ALIAS="upload"
+export KEY_PASSWORD="..."
+./termux/start-build-server.sh
+```
+
+The `/health` endpoint reports `"release_signing_ready": true` once all four variables are present and `KEYSTORE_PATH` exists.
+
 ## Mode B: Build This App's APK Directly in Termux
 
 ```bash

@@ -301,15 +301,15 @@ object StudioAssetExporter {
                     updated["app/src/main/res/drawable/ic_studio_icon.png"] = dataUri
                     updated["app/src/main/res/drawable/ic_launcher_background.xml"] =
                         AppIconGeneratorEngine.generateBackgroundXml(safeBg)
-                    updated["app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"] = """
+                    val adaptiveIconXml = """
                         <?xml version="1.0" encoding="utf-8"?>
                         <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
                             <background android:drawable="@drawable/ic_launcher_background" />
                             <foreground android:drawable="@drawable/ic_studio_icon" />
                         </adaptive-icon>
                     """.trimIndent()
-                    updated["app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml"] =
-                        updated["app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"]!!
+                    updated["app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"] = adaptiveIconXml
+                    updated["app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml"] = adaptiveIconXml
                 }
                 StudioAssetType.SPLASH_SCREEN -> {
                     updated["app/src/main/res/drawable/studio_splash_art.png"] = dataUri

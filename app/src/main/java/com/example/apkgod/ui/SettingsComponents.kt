@@ -1274,9 +1274,9 @@ internal fun CustomColorCreatorCard(
                 }
             }
 
-            if (errorMessage != null) {
+            errorMessage?.let { message ->
                 Text(
-                    text = errorMessage!!,
+                    text = message,
                     color = MaterialTheme.colorScheme.error,
                     fontSize = 11.sp
                 )

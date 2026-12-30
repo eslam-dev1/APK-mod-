@@ -1882,7 +1882,8 @@ object LocalLlamaManager {
     }
 
     suspend fun deleteStoredModel(file: File): Boolean = withContext(Dispatchers.IO) {
-        if (activeModelPath != null && File(activeModelPath!!).absolutePath == file.absolutePath) {
+        val currentActivePath = activeModelPath
+        if (currentActivePath != null && File(currentActivePath).absolutePath == file.absolutePath) {
             unloadModel()
         }
         runCatching { file.exists() && file.delete() }.getOrDefault(false)

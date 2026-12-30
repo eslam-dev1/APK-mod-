@@ -64,7 +64,7 @@ def detect_java_version():
         return ''
 
 
-def extract_project_zip(headers, body):
+def extract_multipart_fields(headers, body):
     raw = (
         b'Content-Type: '
         + headers.get('Content-Type', '').encode()
@@ -72,13 +72,58 @@ def extract_project_zip(headers, body):
         + body
     )
     msg = email.parser.BytesParser().parsebytes(raw)
+    zip_bytes = None
+    build_type = 'debug'
     for part in msg.walk():
-        if (
-            part.get_content_disposition() == 'form-data'
-            and part.get_param('name', header='content-disposition') == 'project'
-        ):
-            return part.get_payload(decode=True)
-    raise ValueError('Missing multipart field: project')
+        if part.get_content_disposition() == 'form-data':
+            name = part.get_param('name', header='content-disposition')
+            if name == 'project':
+                zip_bytes = part.get_payload(decode=True)
+            elif name == 'build_type':
+                val = (part.get_payload(decode=True) or b'').decode('utf-8', errors='ignore').strip().lower()
+                if val in ('debug', 'release'):
+                    build_type = val
+    if zip_bytes is None:
+        raise ValueError('Missing multipart field: project')
+    return zip_bytes, build_type
+
+
+def check_release_signing_env():
+    required = ('KEYSTORE_PATH', 'STORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD')
+    missing = [k for k in required if not os.environ.get(k, '').strip()]
+    if missing:
+        return 'Missing release signing env vars on build server: ' + ', '.join(missing)
+    ks_path = os.environ.get('KEYSTORE_PATH', '').strip()
+    if not os.path.isfile(ks_path):
+        return f'KEYSTORE_PATH does not exist on build server: {ks_path}'
+    return ''
+
+
+def write_release_init_script(tmp_dir):
+    init_path = os.path.join(tmp_dir, 'apkgod-release-signing.init.gradle')
+    script = '''allprojects { project ->
+    project.plugins.withId('com.android.application') {
+        def androidExt = project.extensions.findByName('android')
+        if (androidExt != null) {
+            def ksPath = System.getenv('KEYSTORE_PATH')
+            def storePw = System.getenv('STORE_PASSWORD')
+            def keyAlias = System.getenv('KEY_ALIAS')
+            def keyPw = System.getenv('KEY_PASSWORD')
+            if (ksPath && storePw && keyAlias && keyPw) {
+                def sc = androidExt.signingConfigs.maybeCreate('apkgodEnvRelease')
+                sc.storeFile = new File(ksPath)
+                sc.storePassword = storePw
+                sc.keyAlias = keyAlias
+                sc.keyPassword = keyPw
+                androidExt.buildTypes.getByName('release').signingConfig = sc
+            }
+        }
+    }
+}
+'''
+    with open(init_path, 'w', encoding='utf-8') as f:
+        f.write(script)
+    return init_path
 
 
 def safe_extract_zip(zpath, dest):
@@ -91,7 +136,7 @@ def safe_extract_zip(zpath, dest):
         zf.extractall(dest_abs)
 
 
-def build_gradle_command(project_dir, sdk_root, aapt2_path):
+def build_gradle_command(project_dir, sdk_root, aapt2_path, build_type='debug', init_script=None):
     gradlew = os.path.join(project_dir, 'gradlew')
     wrapper_jar = os.path.join(project_dir, 'gradle', 'wrapper', 'gradle-wrapper.jar')
     system_gradle = shutil.which('gradle')
@@ -105,7 +150,10 @@ def build_gradle_command(project_dir, sdk_root, aapt2_path):
         cmd = [gradlew]
     else:
         return None
-    cmd.extend(['assembleDebug', '--no-daemon', '--console=plain'])
+    task = 'assembleRelease' if build_type == 'release' else 'assembleDebug'
+    cmd.extend([task, '--no-daemon', '--console=plain'])
+    if init_script:
+        cmd.extend(['--init-script', init_script])
     arch = platform.machine().lower()
     if is_termux() or 'aarch64' in arch or 'arm' in arch:
         xmx = os.environ.get('TERMUX_GRADLE_XMX', '1536m')
@@ -124,6 +172,7 @@ class BuildHandler(http.server.BaseHTTPRequestHandler):
         if self.path in ('/health', '/'):
             sdk_root = detect_sdk_root()
             aapt2_path = detect_aapt2(sdk_root)
+            release_ready = check_release_signing_env() == ''
             payload = json.dumps({
                 'ok': True,
                 'termux': is_termux(),
@@ -132,6 +181,7 @@ class BuildHandler(http.server.BaseHTTPRequestHandler):
                 'aapt2': aapt2_path,
                 'android_sdk_root': sdk_root,
                 'java': detect_java_version(),
+                'release_signing_ready': release_ready,
             }).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -146,26 +196,51 @@ class BuildHandler(http.server.BaseHTTPRequestHandler):
         accept = self.headers.get('Accept', '')
         stream = 'ndjson' in accept or self.headers.get('X-Stream-Gradle-Logs') == 'true'
         length = int(self.headers.get('Content-Length', 0))
-        zip_bytes = extract_project_zip(self.headers, self.rfile.read(length))
+        zip_bytes, build_type = extract_multipart_fields(self.headers, self.rfile.read(length))
+        if build_type == 'release':
+            sign_err = check_release_signing_env()
+            if sign_err:
+                if stream:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/x-ndjson')
+                    self.end_headers()
+                    self.wfile.write((json.dumps({'type': 'error', 'message': sign_err}) + '\n').encode())
+                    self.wfile.flush()
+                else:
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(sign_err.encode())
+                return
         sdk_root = detect_sdk_root()
         aapt2_path = detect_aapt2(sdk_root)
         env = os.environ.copy()
         if sdk_root:
             env['ANDROID_SDK_ROOT'] = sdk_root
             env['ANDROID_HOME'] = sdk_root
+        apk_glob_dir = (
+            'app/build/outputs/apk/release/*.apk'
+            if build_type == 'release'
+            else 'app/build/outputs/apk/debug/*.apk'
+        )
         with tempfile.TemporaryDirectory() as tmp:
             zpath = os.path.join(tmp, 'project.zip')
             with open(zpath, 'wb') as f:
                 f.write(zip_bytes)
             safe_extract_zip(zpath, tmp)
-            cmd = build_gradle_command(tmp, sdk_root, aapt2_path)
+            init_script = write_release_init_script(tmp) if build_type == 'release' else None
+            cmd = build_gradle_command(
+                tmp, sdk_root, aapt2_path, build_type=build_type, init_script=init_script
+            )
             if not cmd:
                 self.send_response(500)
                 self.end_headers()
                 self.wfile.write(b'Neither gradlew nor global gradle found on PATH')
                 return
             host_tag = 'Termux' if is_termux() else platform.system()
-            banner = f'> Host: {host_tag} ({platform.machine()}) | SDK: {sdk_root or "env"} | aapt2: {aapt2_path or "maven-default"}'
+            banner = (
+                f'> Host: {host_tag} ({platform.machine()}) | Mode: {build_type} | '
+                f'SDK: {sdk_root or "env"} | aapt2: {aapt2_path or "maven-default"}'
+            )
             if stream:
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/x-ndjson')
@@ -175,7 +250,7 @@ class BuildHandler(http.server.BaseHTTPRequestHandler):
                     self.wfile.write((json.dumps({
                         'type': 'log',
                         'level': 'warn',
-                        'line': 'Warning: ARM64 aapt2 not found. Run: pkg install aapt2'
+                        'line': 'Warning: ARM64 aapt2 not found. Run: pkg install aapt2',
                     }) + '\n').encode())
                 self.wfile.flush()
                 proc = subprocess.Popen(
@@ -185,7 +260,7 @@ class BuildHandler(http.server.BaseHTTPRequestHandler):
                     self.wfile.write((json.dumps({'type': 'log', 'line': line.rstrip()}) + '\n').encode())
                     self.wfile.flush()
                 rc = proc.wait()
-                apks = glob.glob(os.path.join(tmp, 'app/build/outputs/apk/debug/*.apk'))
+                apks = glob.glob(os.path.join(tmp, apk_glob_dir))
                 if rc != 0 or not apks:
                     self.wfile.write((json.dumps({'type': 'error', 'message': 'Gradle build failed'}) + '\n').encode())
                 else:
@@ -195,7 +270,7 @@ class BuildHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
                 return
             res = subprocess.run(cmd, cwd=tmp, env=env, capture_output=True, text=True)
-            apks = glob.glob(os.path.join(tmp, 'app/build/outputs/apk/debug/*.apk'))
+            apks = glob.glob(os.path.join(tmp, apk_glob_dir))
             if res.returncode != 0 or not apks:
                 self.send_response(500)
                 self.end_headers()

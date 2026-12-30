@@ -37,6 +37,9 @@ object LivePreviewBundler {
 
     private val HEAD_CLOSE_REGEX = "</head\\s*>".toRegex(RegexOption.IGNORE_CASE)
     private val BODY_CLOSE_REGEX = "</body\\s*>".toRegex(RegexOption.IGNORE_CASE)
+    private val VIEWPORT_META_REGEX = "<meta\\b[^>]*\\bname\\s*=\\s*[\"']?viewport[\"']?[^>]*>".toRegex(RegexOption.IGNORE_CASE)
+    private val DEFER_ATTR_REGEX = "(?:^|\\s)defer(?:\\s*=|\\s|$)".toRegex(RegexOption.IGNORE_CASE)
+    private val ASYNC_ATTR_REGEX = "(?:^|\\s)async(?:\\s*=|\\s|$)".toRegex(RegexOption.IGNORE_CASE)
     private val LINK_TAG_REGEX = "<link\\b([^>]*)>".toRegex(RegexOption.IGNORE_CASE)
     private val SCRIPT_TAG_REGEX = "<script\\b([^>]*)>([\\s\\S]*?)</script\\s*>".toRegex(RegexOption.IGNORE_CASE)
     private val CLOSING_SCRIPT_REGEX = "</script".toRegex(RegexOption.IGNORE_CASE)
@@ -104,6 +107,15 @@ object LivePreviewBundler {
             ?.takeIf { findCaseInsensitiveKey(normalizedFiles, it) != null }
             ?.let { findCaseInsensitiveKey(normalizedFiles, it) }
             ?: findCaseInsensitiveKey(normalizedFiles, "index.html")
+            ?: normalizedFiles.keys
+                .filter { it.endsWith("/index.html", ignoreCase = true) && !it.contains("/assets/", ignoreCase = true) }
+                .minByOrNull { it.length }
+            ?: normalizedFiles.keys
+                .filter {
+                    (it.endsWith(".html", ignoreCase = true) || it.endsWith(".htm", ignoreCase = true)) &&
+                        !it.contains("/assets/", ignoreCase = true)
+                }
+                .minByOrNull { it.length }
             ?: normalizedFiles.keys.firstOrNull { it.endsWith(".html", ignoreCase = true) || it.endsWith(".htm", ignoreCase = true) }
 
         val rawHtml = htmlEntryPath?.let { normalizedFiles[it] }
@@ -112,7 +124,8 @@ object LivePreviewBundler {
         if (ReactTsxPreviewBundler.requiresTsxTranspilation(normalizedFiles)) {
             return ReactTsxPreviewBundler.bundleReactProject(
                 normalizedFiles = normalizedFiles,
-                rawHtml = rawHtml
+                rawHtml = rawHtml,
+                htmlEntryPath = htmlEntryPath
             )
         }
 
@@ -121,6 +134,7 @@ object LivePreviewBundler {
         var hasLocalCssRef = false
         var hasLocalJsRef = false
         var hasLocalModuleJs = false
+        val deferredLocalScripts = mutableListOf<String>()
 
         // 1. Inline referenced local stylesheets in place to preserve cascade order.
         var result = replaceWithLiteral(rawHtml, LINK_TAG_REGEX) { match ->
@@ -138,6 +152,7 @@ object LivePreviewBundler {
             val resolved = resolveRelativePath(baseDir, href)
             val key = resolved?.let { findCaseInsensitiveKey(normalizedFiles, it) }
                 ?: findCaseInsensitiveKey(normalizedFiles, href.substringBefore('?').substringBefore('#').trimStart('/'))
+                ?: findUniqueBasenameKey(normalizedFiles, href)
             if (key != null) {
                 hasLocalCssRef = true
                 val cssContent = escapeClosingStyle(normalizedFiles[key].orEmpty())
@@ -147,8 +162,19 @@ object LivePreviewBundler {
             }
         }
 
-        // 2. Inline referenced classic local scripts in place; leave ES modules (`type="module"`)
-        // pointing at https://codecraft.local/<path> so WebView shouldInterceptRequest resolves imports.
+        // 1b. Ensure mobile-first viewport scaling when WebView useWideViewPort is enabled.
+        if (!VIEWPORT_META_REGEX.containsMatchIn(result) && HEAD_CLOSE_REGEX.containsMatchIn(result)) {
+            result = insertBeforeTagLiteral(
+                html = result,
+                tagRegex = HEAD_CLOSE_REGEX,
+                snippet = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">",
+                appendIfMissing = false
+            )
+        }
+
+        // 2. Inline referenced classic local scripts in place (or move `defer` scripts before </body>
+        // so DOM elements exist before execution); leave ES modules (`type="module"`) pointing at
+        // https://codecraft.local/<path> so WebView shouldInterceptRequest resolves imports.
         result = replaceWithLiteral(result, SCRIPT_TAG_REGEX) { match ->
             val attrs = match.groupValues[1]
             val src = extractAttr(attrs, "src")
@@ -160,6 +186,7 @@ object LivePreviewBundler {
             val resolved = resolveRelativePath(baseDir, src)
             val key = resolved?.let { findCaseInsensitiveKey(normalizedFiles, it) }
                 ?: findCaseInsensitiveKey(normalizedFiles, src.substringBefore('?').substringBefore('#').trimStart('/'))
+                ?: findUniqueBasenameKey(normalizedFiles, src)
 
             if (key != null) {
                 hasLocalJsRef = true
@@ -168,11 +195,27 @@ object LivePreviewBundler {
                     "<script type=\"module\" src=\"${PREVIEW_BASE_URL}${key}\"></script>"
                 } else {
                     val jsContent = escapeClosingScript(normalizedFiles[key].orEmpty())
-                    "<script data-source=\"${escapeHtmlAttr(key)}\">\n$jsContent\n</script>"
+                    val inlinedScript = "<script data-source=\"${escapeHtmlAttr(key)}\">\n$jsContent\n</script>"
+                    val isDeferred = DEFER_ATTR_REGEX.containsMatchIn(attrs) && !ASYNC_ATTR_REGEX.containsMatchIn(attrs)
+                    if (isDeferred) {
+                        deferredLocalScripts.add(inlinedScript)
+                        ""
+                    } else {
+                        inlinedScript
+                    }
                 }
             } else {
                 match.value
             }
+        }
+
+        if (deferredLocalScripts.isNotEmpty()) {
+            result = insertBeforeTagLiteral(
+                html = result,
+                tagRegex = BODY_CLOSE_REGEX,
+                snippet = deferredLocalScripts.joinToString("\n"),
+                appendIfMissing = true
+            )
         }
 
         // 3. Fallback: if the HTML didn't reference any local CSS/JS (e.g. a quick snippet where
@@ -368,6 +411,14 @@ object LivePreviewBundler {
     private fun findCaseInsensitiveKey(map: Map<String, String>, target: String): String? {
         if (map.containsKey(target)) return target
         return map.keys.firstOrNull { it.equals(target, ignoreCase = true) }
+    }
+
+    private fun findUniqueBasenameKey(map: Map<String, String>, rawRef: String): String? {
+        val clean = rawRef.substringBefore('?').substringBefore('#').trim().trimStart('/')
+        val base = clean.substringAfterLast('/', missingDelimiterValue = clean)
+        if (base.isBlank()) return null
+        val matches = map.keys.filter { it.substringAfterLast('/').equals(base, ignoreCase = true) }
+        return matches.singleOrNull()
     }
 
     private fun escapeClosingScript(js: String): String =

@@ -64,6 +64,11 @@ enum class ComposeFeatureModule(
         id = "bottom_nav",
         label = "Bottom Nav",
         promptHint = "Material 3 NavigationBar with active indicator pills across destinations"
+    ),
+    ROOM_DATABASE(
+        id = "room_db",
+        label = "Room DB",
+        promptHint = "Offline local persistence using Room (@Entity, @Dao returning Flow, suspend writes, @Database singleton, Repository pattern) with KSP (never KAPT) in Gradle"
     )
 }
 
@@ -250,6 +255,7 @@ object ComposeCodeGeneratorEngine {
         - Use `ComponentActivity`, `enableEdgeToEdge()`, `Scaffold`, proper `WindowInsets`/padding, and accessible `contentDescription` attributes.
         - Enforce at least 48.dp touch targets for interactive controls and use `MaterialTheme.colorScheme` semantic tokens instead of hardcoded hex inside composables (define colors in `ui/theme/Color.kt` and `Theme.kt`).
         - Include `app/src/main/AndroidManifest.xml`, `app/src/main/res/values/strings.xml`, and `app/build.gradle.kts`.
+        - When offline local storage or Room DB is requested, ALWAYS use KSP (`com.google.devtools.ksp` version `${RoomSchemaGenerator.KSP_PLUGIN_VERSION}`), NEVER KAPT, add Room runtime/ktx/compiler `${RoomSchemaGenerator.ROOM_VERSION}`, define `@Entity` tables, `@Dao` interfaces returning `Flow<List<T>>` with `suspend` writes, a `@Database` singleton, and Repository classes (never call DAOs directly from Composables).
         - Do NOT generate `index.html`, `style.css`, or `script.js`.
         - Do NOT recycle generic starter, counter, hello-world, or notepad boilerplate. Every screen, data model, color palette, icon, package name, and interactive flow MUST be uniquely tailored to the user's exact app idea.
         - Escape JSON strings properly (`\n`, `\"`, `\\`).
@@ -276,6 +282,15 @@ object ComposeCodeGeneratorEngine {
             features.forEach { feature ->
                 appendLine("- ${feature.label}: ${feature.promptHint}")
             }
+        }
+        if (features.contains(ComposeFeatureModule.ROOM_DATABASE) || RoomSchemaGenerator.isRoomRequestedInPrompt(idea)) {
+            val suggestedSchema = RoomSchemaGenerator.parseRoomEntitiesFromIdea(
+                idea = idea,
+                appName = safeName,
+                packageName = safePkg
+            )
+            appendLine()
+            appendLine(RoomSchemaGenerator.buildPromptGuidance(suggestedSchema))
         }
         if (!refinementInstruction.isNullOrBlank() && existingFiles.isNotEmpty()) {
             appendLine()
@@ -328,7 +343,9 @@ object ComposeCodeGeneratorEngine {
     fun parseResponse(
         rawResponse: String,
         fallbackAppName: String,
-        fallbackPackageName: String
+        fallbackPackageName: String,
+        includeRoomDatabase: Boolean = false,
+        ideaHint: String = ""
     ): GeneratedComposeStructure? {
         val clean = rawResponse.trim()
         if (clean.isBlank()) return null
@@ -337,7 +354,13 @@ object ComposeCodeGeneratorEngine {
         val safeFallbackPkg = sanitizePackageName(fallbackPackageName)
 
         // 1. Strict JSON parsing with rich metadata fields
-        parseStructuredJson(clean, safeFallbackName, safeFallbackPkg)?.let { return it }
+        parseStructuredJson(
+            clean = clean,
+            fallbackAppName = safeFallbackName,
+            fallbackPackageName = safeFallbackPkg,
+            includeRoomDatabase = includeRoomDatabase,
+            ideaHint = ideaHint
+        )?.let { return it }
 
         // 2. Fallback to existing ProjectFileExtractor (supports fenced code blocks, ```file:path, etc.)
         val extracted = ProjectFileExtractor.extractDetailed(clean, preferNativeAndroid = true)
@@ -348,7 +371,18 @@ object ComposeCodeGeneratorEngine {
         )
         if (normalizedMap.isEmpty()) return null
 
-        val fileSpecs = normalizedMap.map { (path, content) ->
+        val detectedPkg = ApkBuilder.detectMainActivityPackage(normalizedMap)
+            .takeIf { it.isNotBlank() } ?: safeFallbackPkg
+        val finalPkg = sanitizePackageName(detectedPkg)
+        val enrichedMap = enrichWithRoomIfNeeded(
+            files = normalizedMap,
+            appName = safeFallbackName,
+            packageName = finalPkg,
+            includeRoomDatabase = includeRoomDatabase,
+            ideaHint = ideaHint
+        )
+
+        val fileSpecs = enrichedMap.map { (path, content) ->
             GeneratedComposeFile(
                 path = path,
                 role = inferFileRole(path, content),
@@ -356,16 +390,17 @@ object ComposeCodeGeneratorEngine {
             )
         }.sortedWith(compareBy({ fileSortWeight(it.path) }, { it.path.lowercase() }))
 
-        val detectedPkg = ApkBuilder.detectMainActivityPackage(normalizedMap)
-            .takeIf { it.isNotBlank() } ?: safeFallbackPkg
-
         return GeneratedComposeStructure(
             appName = safeFallbackName,
-            packageName = sanitizePackageName(detectedPkg),
+            packageName = finalPkg,
             summary = extracted.summary?.takeIf { it.isNotBlank() }
                 ?: "Generated a Jetpack Compose Material 3 source structure with ${fileSpecs.size} project files.",
-            architectureNotes = "Organized with Kotlin Compose UI, Material 3 theming, and Gradle/Manifest configuration.",
-            dependencies = extractDependenciesFromGradle(normalizedMap),
+            architectureNotes = if (RoomSchemaGenerator.detectRoomUsage(enrichedMap)) {
+                "Organized with Kotlin Compose UI, Room offline SQLite database (KSP), Repository layer, and Material 3 theme."
+            } else {
+                "Organized with Kotlin Compose UI, Material 3 theming, and Gradle/Manifest configuration."
+            },
+            dependencies = extractDependenciesFromGradle(enrichedMap),
             files = fileSpecs,
             suggestions = extracted.suggestions.ifEmpty { defaultRefinementSuggestions() }.take(4)
         )
@@ -374,7 +409,9 @@ object ComposeCodeGeneratorEngine {
     private fun parseStructuredJson(
         clean: String,
         fallbackAppName: String,
-        fallbackPackageName: String
+        fallbackPackageName: String,
+        includeRoomDatabase: Boolean = false,
+        ideaHint: String = ""
     ): GeneratedComposeStructure? {
         val jsonCandidate = ProjectFileExtractor.extractJsonObject(clean)
         if (jsonCandidate.isBlank()) return null
@@ -404,7 +441,19 @@ object ComposeCodeGeneratorEngine {
                     preferNativeAndroid = true
                 )
 
-                val fileSpecs = normalizedMap.map { (path, content) ->
+                val appName = root.optCleanString("appName").trim().ifBlank { fallbackAppName }
+                val packageName = sanitizePackageName(
+                    root.optCleanString("packageName").trim().ifBlank { fallbackPackageName }
+                )
+                val enrichedMap = enrichWithRoomIfNeeded(
+                    files = normalizedMap,
+                    appName = appName,
+                    packageName = packageName,
+                    includeRoomDatabase = includeRoomDatabase,
+                    ideaHint = ideaHint
+                )
+
+                val fileSpecs = enrichedMap.map { (path, content) ->
                     GeneratedComposeFile(
                         path = path,
                         role = explicitRoles[path] ?: inferFileRole(path, content),
@@ -412,19 +461,21 @@ object ComposeCodeGeneratorEngine {
                     )
                 }.sortedWith(compareBy({ fileSortWeight(it.path) }, { it.path.lowercase() }))
 
-                val appName = root.optCleanString("appName").trim().ifBlank { fallbackAppName }
-                val packageName = sanitizePackageName(
-                    root.optCleanString("packageName").trim().ifBlank { fallbackPackageName }
-                )
                 val summary = root.optCleanString("summary").trim().ifBlank {
                     "Generated $appName with ${fileSpecs.size} Jetpack Compose project files."
                 }
                 val architectureNotes = root.optCleanString("architectureNotes").trim().ifBlank {
-                    "Clean Jetpack Compose Material 3 structure with separated UI, state, and theme packages."
+                    if (RoomSchemaGenerator.detectRoomUsage(enrichedMap)) {
+                        "Clean Jetpack Compose Material 3 structure with Room offline storage (KSP), DAOs, Repositories, UI, and theme packages."
+                    } else {
+                        "Clean Jetpack Compose Material 3 structure with separated UI, state, and theme packages."
+                    }
                 }
-                val dependencies = (root["dependencies"] as? JsonArray)?.mapNotNull { item ->
+                val parsedDeps = (root["dependencies"] as? JsonArray)?.mapNotNull { item ->
                     runCatching { item.jsonPrimitive.content.trim() }.getOrNull()?.takeIf { it.isNotBlank() }
-                }.orEmpty().ifEmpty { extractDependenciesFromGradle(normalizedMap) }
+                }.orEmpty()
+                val gradleDeps = extractDependenciesFromGradle(enrichedMap)
+                val dependencies = (parsedDeps + gradleDeps).distinct().ifEmpty { gradleDeps }
 
                 val suggestions = (root["suggestions"] as? JsonArray)?.mapNotNull { item ->
                     runCatching { item.jsonPrimitive.content.trim() }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -445,6 +496,35 @@ object ComposeCodeGeneratorEngine {
         return null
     }
 
+    private fun enrichWithRoomIfNeeded(
+        files: Map<String, String>,
+        appName: String,
+        packageName: String,
+        includeRoomDatabase: Boolean,
+        ideaHint: String
+    ): LinkedHashMap<String, String> {
+        val working = LinkedHashMap<String, String>(files)
+        val hasRoom = RoomSchemaGenerator.detectRoomUsage(working)
+        val hasDatabaseClass = RoomSchemaGenerator.hasRoomDatabaseDefinition(working)
+        if (includeRoomDatabase && !hasDatabaseClass) {
+            val schema = RoomSchemaGenerator.parseRoomEntitiesFromIdea(
+                idea = ideaHint.ifBlank { appName },
+                appName = appName,
+                packageName = packageName
+            )
+            RoomSchemaGenerator.generateRoomSchemaFiles(schema).forEach { (path, content) ->
+                if (!working.containsKey(path)) {
+                    working[path] = content
+                }
+            }
+        }
+        return if (includeRoomDatabase || hasRoom) {
+            RoomSchemaGenerator.ensureRoomGradleSupport(working, fallbackPackage = packageName)
+        } else {
+            working
+        }
+    }
+
     fun inferFileRole(path: String, content: String = ""): String {
         val lower = path.lowercase()
         return when {
@@ -458,7 +538,12 @@ object ComposeCodeGeneratorEngine {
             lower.contains("/nav") || lower.endsWith("navigation.kt") -> "Navigation"
             lower.contains("/screen") || lower.endsWith("screen.kt") -> "Screen UI"
             lower.contains("/component") -> "Component"
-            lower.contains("/data/") || lower.contains("/model/") || lower.endsWith("repository.kt") -> "Data Layer"
+            lower.endsWith("database.kt") && content.contains("@Database") -> "Room Database"
+            lower.endsWith("dao.kt") || content.contains("@Dao") -> "Room DAO"
+            lower.contains("/entity/") || content.contains("@Entity") -> "Room Entity"
+            lower.endsWith("repository.kt") -> "Repository"
+            lower.contains("/schemas/") && lower.endsWith(".json") -> "Room Schema"
+            lower.contains("/data/") || lower.contains("/model/") -> "Data Layer"
             lower.endsWith(".xml") -> "XML Resource"
             lower.endsWith(".kt") && content.contains("@Composable") -> "Composable UI"
             lower.endsWith(".kt") -> "Kotlin Source"
@@ -473,13 +558,18 @@ object ComposeCodeGeneratorEngine {
             lower.endsWith("viewmodel.kt") -> 1
             lower.contains("/screens/") || lower.endsWith("screen.kt") -> 2
             lower.contains("/components/") -> 3
-            lower.contains("/data/") || lower.contains("/model/") -> 4
-            lower.contains("/theme/") -> 5
-            lower.endsWith(".kt") -> 6
-            lower.endsWith("androidmanifest.xml") -> 7
-            lower.endsWith("strings.xml") -> 8
-            lower.endsWith(".kts") -> 9
-            else -> 10
+            lower.endsWith("database.kt") -> 4
+            lower.contains("/entity/") || lower.endsWith("entity.kt") -> 5
+            lower.contains("/dao/") || lower.endsWith("dao.kt") -> 6
+            lower.endsWith("repository.kt") -> 7
+            lower.contains("/data/") || lower.contains("/model/") -> 8
+            lower.contains("/theme/") -> 9
+            lower.endsWith(".kt") -> 10
+            lower.contains("/schemas/") && lower.endsWith(".json") -> 11
+            lower.endsWith("androidmanifest.xml") -> 12
+            lower.endsWith("strings.xml") -> 13
+            lower.endsWith(".kts") -> 14
+            else -> 15
         }
     }
 

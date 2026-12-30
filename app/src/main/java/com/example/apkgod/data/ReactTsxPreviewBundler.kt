@@ -34,6 +34,7 @@ object ReactTsxPreviewBundler {
             .toRegex(RegexOption.IGNORE_CASE)
     private val HEAD_CLOSE_REGEX = "</head\\s*>".toRegex(RegexOption.IGNORE_CASE)
     private val BODY_OPEN_REGEX = "<body\\b[^>]*>".toRegex(RegexOption.IGNORE_CASE)
+    private val VIEWPORT_META_REGEX = "<meta\\b[^>]*\\bname\\s*=\\s*[\"']?viewport[\"']?[^>]*>".toRegex(RegexOption.IGNORE_CASE)
     private val ROOT_ID_REGEX = """\bid\s*=\s*["']root["']""".toRegex(RegexOption.IGNORE_CASE)
     private val TAILWIND_TAG_REGEX = """cdn\.tailwindcss\.com|tailwindcss""".toRegex(RegexOption.IGNORE_CASE)
 
@@ -42,28 +43,41 @@ object ReactTsxPreviewBundler {
         val hasTsxOrJsx = files.keys.any { raw ->
             val lower = raw.lowercase(Locale.US)
             (lower.endsWith(".tsx") || lower.endsWith(".jsx") ||
-                (lower.endsWith(".ts") && !lower.endsWith(".d.ts")))
+                (lower.endsWith(".ts") && !lower.endsWith(".d.ts") && !lower.endsWith("vite.config.ts")))
         }
         if (hasTsxOrJsx) return true
 
-        val indexHtml = files.entries.firstOrNull {
-            it.key.trimStart('/').equals("index.html", ignoreCase = true)
-        }?.value.orEmpty()
-        return indexHtml.contains(".tsx", ignoreCase = true) ||
-            indexHtml.contains(".jsx", ignoreCase = true) ||
-            indexHtml.contains(".ts\"", ignoreCase = true)
+        val htmlText = files.entries
+            .filter {
+                val lower = it.key.trimStart('/').lowercase(Locale.US)
+                lower == "index.html" || lower.endsWith("/index.html") || lower.endsWith(".html")
+            }
+            .joinToString("\n") { it.value }
+        return htmlText.contains(".tsx", ignoreCase = true) ||
+            htmlText.contains(".jsx", ignoreCase = true) ||
+            htmlText.contains(".ts\"", ignoreCase = true)
     }
 
     fun detectEntryModule(
         normalizedFiles: Map<String, String>,
-        rawHtml: String
+        rawHtml: String,
+        htmlEntryPath: String? = null
     ): String? {
+        val htmlBaseDir = htmlEntryPath?.substringBeforeLast('/', missingDelimiterValue = "") ?: ""
+
         LOCAL_SCRIPT_SRC_REGEX.findAll(rawHtml).forEach { match ->
             val src = (match.groupValues[1].ifEmpty { match.groupValues[2] }.ifEmpty { match.groupValues[3] }).trim()
             if (src.isNotBlank() && !LivePreviewBundler.isExternalOrSpecialUrl(src)) {
-                val cleaned = LivePreviewBundler.normalizePath(src.removePrefix("/"))
-                if (cleaned != null && !cleaned.contains("@vite/")) {
-                    val matched = normalizedFiles.keys.firstOrNull { it.equals(cleaned, ignoreCase = true) }
+                val resolved = LivePreviewBundler.resolveRelativePath(htmlBaseDir, src)
+                val rootCleaned = LivePreviewBundler.normalizePath(src.removePrefix("/"))
+                val candidatePath = listOfNotNull(resolved, rootCleaned)
+                    .firstOrNull { !it.contains("@vite/") }
+                if (candidatePath != null) {
+                    val matched = normalizedFiles.keys.firstOrNull { it.equals(candidatePath, ignoreCase = true) }
+                        ?: candidatePath.substringAfterLast('/').let { base ->
+                            normalizedFiles.keys.filter { it.substringAfterLast('/').equals(base, ignoreCase = true) }
+                                .singleOrNull()
+                        }
                     if (matched != null && isScriptModulePath(matched)) {
                         return matched
                     }
@@ -71,8 +85,12 @@ object ReactTsxPreviewBundler {
             }
         }
 
-        for (candidate in ENTRY_CANDIDATES) {
-            normalizedFiles.keys.firstOrNull { it.equals(candidate, ignoreCase = true) }?.let { return it }
+        val prefixes = if (htmlBaseDir.isNotBlank()) listOf("$htmlBaseDir/", "") else listOf("")
+        for (prefix in prefixes) {
+            for (candidate in ENTRY_CANDIDATES) {
+                val fullCandidate = "$prefix$candidate"
+                normalizedFiles.keys.firstOrNull { it.equals(fullCandidate, ignoreCase = true) }?.let { return it }
+            }
         }
 
         return normalizedFiles.keys.firstOrNull { path ->
@@ -86,12 +104,25 @@ object ReactTsxPreviewBundler {
 
     fun bundleReactProject(
         normalizedFiles: Map<String, String>,
-        rawHtml: String
+        rawHtml: String,
+        htmlEntryPath: String? = null
     ): String {
-        val entryPath = detectEntryModule(normalizedFiles, rawHtml) ?: return rawHtml
-        val packageJson = normalizedFiles.entries.firstOrNull {
-            it.key.equals("package.json", ignoreCase = true)
-        }?.value
+        val entryPath = detectEntryModule(normalizedFiles, rawHtml, htmlEntryPath) ?: return rawHtml
+        val htmlBaseDir = htmlEntryPath?.substringBeforeLast('/', missingDelimiterValue = "") ?: ""
+        val fallbackAppPath = listOf("src/App.tsx", "src/App.jsx", "App.tsx", "App.jsx")
+            .flatMap { candidate ->
+                if (htmlBaseDir.isNotBlank()) listOf("$htmlBaseDir/$candidate", candidate) else listOf(candidate)
+            }
+            .firstNotNullOfOrNull { candidate ->
+                normalizedFiles.keys.firstOrNull { it.equals(candidate, ignoreCase = true) }
+            }
+            ?.takeUnless { it.equals(entryPath, ignoreCase = true) }
+        val packageJson = (if (htmlBaseDir.isNotBlank()) {
+            normalizedFiles.entries.firstOrNull { it.key.equals("$htmlBaseDir/package.json", ignoreCase = true) }
+        } else null)?.value
+            ?: normalizedFiles.entries.firstOrNull {
+                it.key.equals("package.json", ignoreCase = true)
+            }?.value
         val existingImports = extractExistingImportMap(rawHtml)
 
         // Strip any pre-existing importmap scripts (they are merged below into a single <head>
@@ -110,6 +141,14 @@ object ReactTsxPreviewBundler {
 
         if (!ROOT_ID_REGEX.containsMatchIn(html)) {
             html = injectRootMountContainer(html)
+        }
+        if (!VIEWPORT_META_REGEX.containsMatchIn(html) && HEAD_CLOSE_REGEX.containsMatchIn(html)) {
+            html = LivePreviewBundler.insertBeforeTagLiteral(
+                html = html,
+                tagRegex = HEAD_CLOSE_REGEX,
+                snippet = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">",
+                appendIfMissing = false
+            )
         }
 
         val importMapJson = buildImportMapJson(packageJson, existingImports)
@@ -143,7 +182,7 @@ object ReactTsxPreviewBundler {
 
         val runtimeBootstrap = buildString {
             appendLine("<script id=\"__apkgod_vfs_bundle\" type=\"application/json\">$vfsPayload</script>")
-            appendLine(buildRuntimeLoaderScript(entryPath))
+            appendLine(buildRuntimeLoaderScript(entryPath, fallbackAppPath, htmlBaseDir))
         }
 
         return LivePreviewBundler.insertBeforeTagLiteral(
@@ -264,15 +303,47 @@ object ReactTsxPreviewBundler {
         return "{$entriesJson}".replace("</", "<\\/")
     }
 
-    private fun buildRuntimeLoaderScript(entryPath: String): String {
+    private fun buildRuntimeLoaderScript(
+        entryPath: String,
+        fallbackAppPath: String? = null,
+        htmlBaseDir: String = ""
+    ): String {
         val safeEntry = escapeJsonString(entryPath)
+        val safeFallbackApp = escapeJsonString(fallbackAppPath.orEmpty())
+        val safeBaseDir = escapeJsonString(htmlBaseDir)
         return """
             <script>
             (function() {
               var ENTRY = "$safeEntry";
+              var FALLBACK_APP = "$safeFallbackApp";
+              var BASE_DIR = "$safeBaseDir";
+              function findRootHost() {
+                return document.getElementById("root") || document.getElementById("app");
+              }
+              function showBootingBadge() {
+                var host = findRootHost() || document.body;
+                if (!host || host.childElementCount > 0) return;
+                var el = document.createElement("div");
+                el.id = "__apkgod_react_booting";
+                el.style.cssText = "display:flex;align-items:center;justify-content:center;min-height:140px;padding:16px;color:#94a3b8;font-family:system-ui,-apple-system,sans-serif;font-size:13px;";
+                el.textContent = "Starting preview runtime...";
+                host.appendChild(el);
+              }
+              function clearBootingBadge() {
+                var b = document.getElementById("__apkgod_react_booting");
+                if (b && b.parentNode) b.parentNode.removeChild(b);
+              }
+              function hasRenderedUi(el) {
+                if (!el) return false;
+                for (var i = 0; i < el.children.length; i++) {
+                  if (el.children[i].id !== "__apkgod_react_booting") return true;
+                }
+                return el.textContent && el.textContent.replace(/Starting preview runtime\.\.\./g, "").trim().length > 0;
+              }
               function showOverlay(title, detail) {
+                clearBootingBadge();
                 console.error("[ReactPreview] " + title + ": " + detail);
-                var host = document.getElementById("root") || document.body || document.documentElement;
+                var host = findRootHost() || document.body || document.documentElement;
                 if (!host) return;
                 var box = document.createElement("div");
                 box.style.cssText = "margin:16px;padding:16px;border-radius:12px;background:#1e1b4b;color:#e0e7ff;border:1px solid #6366f1;font-family:monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;";
@@ -282,11 +353,30 @@ object ReactTsxPreviewBundler {
               }
               function loadScript(src) {
                 return new Promise(function(resolve, reject) {
+                  var done = false;
+                  var timer = setTimeout(function() {
+                    if (!done) {
+                      done = true;
+                      reject(new Error("Timed out loading " + src));
+                    }
+                  }, 15000);
                   var s = document.createElement("script");
                   s.src = src;
                   s.async = true;
-                  s.onload = resolve;
-                  s.onerror = function() { reject(new Error("Failed to load " + src)); };
+                  s.onload = function() {
+                    if (!done) {
+                      done = true;
+                      clearTimeout(timer);
+                      resolve();
+                    }
+                  };
+                  s.onerror = function() {
+                    if (!done) {
+                      done = true;
+                      clearTimeout(timer);
+                      reject(new Error("Failed to load " + src));
+                    }
+                  };
                   document.head.appendChild(s);
                 });
               }
@@ -317,11 +407,18 @@ object ReactTsxPreviewBundler {
                 var candidates = [];
                 if (spec.startsWith("@/")) {
                   var trimmed = spec.slice(2);
+                  if (BASE_DIR) {
+                    candidates.push(cleanPath(BASE_DIR + "/src/" + trimmed));
+                    candidates.push(cleanPath(BASE_DIR + "/" + trimmed));
+                  }
                   candidates.push(cleanPath("src/" + trimmed));
                   candidates.push(cleanPath(trimmed));
                 } else if (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) {
                   var baseDir = spec.startsWith("/") ? "" : (fromPath.indexOf("/") >= 0 ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "");
                   candidates.push(cleanPath((baseDir ? baseDir + "/" : "") + spec));
+                  if (spec.startsWith("/") && BASE_DIR) {
+                    candidates.push(cleanPath(BASE_DIR + spec));
+                  }
                 } else {
                   return null;
                 }
@@ -336,6 +433,21 @@ object ReactTsxPreviewBundler {
                 }
                 return null;
               }
+              function pickExportedComponent(mod) {
+                if (!mod) return null;
+                if (typeof mod.default === "function") return mod.default;
+                if (typeof mod.App === "function") return mod.App;
+                if (typeof mod.Main === "function") return mod.Main;
+                if (typeof mod.Root === "function") return mod.Root;
+                var keys = Object.keys(mod);
+                for (var i = 0; i < keys.length; i++) {
+                  var k = keys[i];
+                  if (/^[A-Z]/.test(k) && typeof mod[k] === "function") {
+                    return mod[k];
+                  }
+                }
+                return null;
+              }
               function stripTailwindAtRules(css) {
                 return css
                   .replace(/@tailwind\s+[^;]+;/g, "")
@@ -343,6 +455,7 @@ object ReactTsxPreviewBundler {
               }
               async function boot() {
                 try {
+                  showBootingBadge();
                   var rawEl = document.getElementById("__apkgod_vfs_bundle");
                   var vfs = rawEl ? JSON.parse(rawEl.textContent || "{}") : {};
                   Object.keys(vfs).forEach(function(k) {
@@ -356,29 +469,48 @@ object ReactTsxPreviewBundler {
                   var Babel = await ensureBabel();
                   var compiling = new Set();
                   var blobCache = {};
+                  var createdUrls = [];
+                  function createTrackedBlobUrl(code) {
+                    var url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+                    createdUrls.push(url);
+                    return url;
+                  }
+                  window.addEventListener("pagehide", function() {
+                    for (var i = 0; i < createdUrls.length; i++) {
+                      try { URL.revokeObjectURL(createdUrls[i]); } catch (_) {}
+                    }
+                    createdUrls = [];
+                  }, { once: true });
                   function compileModule(path) {
                     if (blobCache[path]) return blobCache[path];
                     if (compiling.has(path)) return "";
                     compiling.add(path);
                     var lower = path.toLowerCase();
                     if (lower.endsWith(".css")) {
-                      var cssUrl = URL.createObjectURL(new Blob(["export default {};"], { type: "text/javascript" }));
+                      var cssUrl = createTrackedBlobUrl("export default {};");
                       blobCache[path] = cssUrl;
+                      compiling.delete(path);
                       return cssUrl;
                     }
                     if (lower.endsWith(".json")) {
-                      var jsonUrl = URL.createObjectURL(new Blob(["export default " + (vfs[path] || "{}") + ";"], { type: "text/javascript" }));
+                      var jsonUrl = createTrackedBlobUrl("export default " + (vfs[path] || "{}") + ";");
                       blobCache[path] = jsonUrl;
+                      compiling.delete(path);
                       return jsonUrl;
                     }
                     var source = vfs[path] || "";
+                    var deps = [];
+                    var depSeen = {};
                     var rewritePlugin = function() {
                       function rewriteNode(node) {
                         if (!node || !node.value) return;
                         var resolved = resolveVfs(vfs, path, node.value);
                         if (resolved) {
-                          var targetBlob = compileModule(resolved);
-                          if (targetBlob) node.value = targetBlob;
+                          if (!depSeen[resolved]) {
+                            depSeen[resolved] = true;
+                            deps.push(resolved);
+                          }
+                          node.value = "__APKGOD_MOD__" + resolved + "__END__";
                         }
                       }
                       return {
@@ -394,26 +526,51 @@ object ReactTsxPreviewBundler {
                         }
                       };
                     };
+                    var isJsxModule = lower.endsWith(".tsx") || lower.endsWith(".jsx");
                     var out = Babel.transform(source, {
                       filename: path,
                       presets: [
                         ["react", { runtime: "automatic" }],
-                        ["typescript", { allExtensions: true, isTSX: true }]
+                        ["typescript", { allExtensions: true, isTSX: isJsxModule }]
                       ],
                       plugins: [rewritePlugin]
                     });
-                    var blobUrl = URL.createObjectURL(new Blob([out.code || ""], { type: "text/javascript" }));
+                    var compiledCode = out.code || "";
+                    for (var d = 0; d < deps.length; d++) {
+                      var depPath = deps[d];
+                      var depBlob = compileModule(depPath);
+                      compiledCode = compiledCode.split("__APKGOD_MOD__" + depPath + "__END__").join(depBlob || "");
+                    }
+                    var blobUrl = createTrackedBlobUrl(compiledCode);
                     blobCache[path] = blobUrl;
                     compiling.delete(path);
                     return blobUrl;
                   }
+                  clearBootingBadge();
                   var entryBlob = compileModule(ENTRY);
                   var mod = await import(entryBlob);
-                  var rootEl = document.getElementById("root");
-                  if (mod && typeof mod.default === "function" && rootEl && rootEl.childElementCount === 0) {
-                    var React = (await import("react")).default;
-                    var ReactDOMClient = await import("react-dom/client");
-                    ReactDOMClient.createRoot(rootEl).render(React.createElement(mod.default));
+                  var rootEl = findRootHost();
+                  if (rootEl && !hasRenderedUi(rootEl)) {
+                    var Component = pickExportedComponent(mod);
+                    if (!Component && FALLBACK_APP && Object.prototype.hasOwnProperty.call(vfs, FALLBACK_APP)) {
+                      var appBlob = compileModule(FALLBACK_APP);
+                      var appMod = await import(appBlob);
+                      Component = pickExportedComponent(appMod);
+                    }
+                    if (Component) {
+                      var reactMod = await import("react");
+                      var createEl = reactMod && (reactMod.createElement || (reactMod.default && reactMod.default.createElement));
+                      var rdc = await import("react-dom/client");
+                      var createRootFn = rdc && (rdc.createRoot || (rdc.default && rdc.default.createRoot));
+                      if (typeof createEl === "function" && typeof createRootFn === "function") {
+                        rootEl.innerHTML = "";
+                        createRootFn(rootEl).render(createEl(Component));
+                      } else {
+                        throw new Error("React createElement/createRoot unavailable");
+                      }
+                    } else if (!hasRenderedUi(rootEl)) {
+                      showOverlay("Live TSX Preview", "Entry module '" + ENTRY + "' executed without rendering into #root or exporting a React component.");
+                    }
                   }
                 } catch (err) {
                   showOverlay("Live TSX Preview Error", (err && err.stack) ? err.stack : String(err));

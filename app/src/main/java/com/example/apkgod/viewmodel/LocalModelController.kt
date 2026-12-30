@@ -6,7 +6,6 @@ import com.example.apkgod.data.AiSettings
 import com.example.apkgod.data.DeviceCapabilityProfile
 import com.example.apkgod.data.DownloadProgress
 import com.example.apkgod.data.FineTuneAdapterInfo
-import com.example.apkgod.data.FineTuneConfig
 import com.example.apkgod.data.FineTuneDatasetItem
 import com.example.apkgod.data.FineTuneEngine
 import com.example.apkgod.data.FineTuneProgress
@@ -83,7 +82,6 @@ class LocalModelController(
     val activeAdapterPath: StateFlow<String?> = FineTuneEngine.activeAdapterPath
 
     private var modelDownloadJob: Job? = null
-    private var fineTuneJob: Job? = null
 
     init {
         LocalLlamaManager.bindContext(application)
@@ -358,56 +356,6 @@ class LocalModelController(
         emitSnackbar("Reset dataset to default examples")
     }
 
-    fun startFineTuning(targetModelPath: String, config: FineTuneConfig) {
-        if (fineTuneJob?.isActive == true) {
-            emitSnackbar("Fine-tuning is already running")
-            return
-        }
-        val dataset = _fineTuneDataset.value
-        if (dataset.isEmpty()) {
-            emitSnackbar("Add at least one training example to begin fine-tuning")
-            return
-        }
-        val modelFile = File(targetModelPath)
-        if (!modelFile.exists()) {
-            emitSnackbar("Target model file not found. Load or select a model first.")
-            return
-        }
-
-        fineTuneJob = scope.launch(Dispatchers.Default) {
-            try {
-                val unavailableMessage =
-                    "On-device LoRA/QLoRA gradient training is not supported in this Android runtime (only local inference is real). " +
-                        "Export your dataset (${dataset.size} pairs) to train with Unsloth / PEFT on a GPU, then import the resulting model."
-                FineTuneEngine.updateState {
-                    it.copy(
-                        isTraining = false,
-                        overallProgress = 0f,
-                        epochProgress = 0f,
-                        currentLoss = 0f,
-                        bestLoss = Float.MAX_VALUE,
-                        lossHistory = emptyList(),
-                        statusText = "Real GPU training backend required",
-                        error = unavailableMessage
-                    )
-                }
-                emitSnackbar(unavailableMessage)
-            } catch (e: CancellationException) {
-                FineTuneEngine.updateState {
-                    it.copy(isTraining = false, statusText = "Fine-tuning cancelled.")
-                }
-                throw e
-            } catch (e: Exception) {
-                FineTuneEngine.updateState {
-                    it.copy(isTraining = false, error = e.localizedMessage ?: "Training unavailable", statusText = "Error")
-                }
-                emitSnackbar("Fine-tuning error: ${e.localizedMessage}")
-            } finally {
-                fineTuneJob = null
-            }
-        }
-    }
-
     fun refreshSavedAdapters() {
         scope.launch(Dispatchers.IO) {
             FineTuneEngine.refreshAdapters(application)
@@ -440,15 +388,6 @@ class LocalModelController(
             val ok = FineTuneEngine.deleteAdapter(application, adapter.filePath)
             emitSnackbar(if (ok) "Deleted ${adapter.fileName}" else "Could not delete adapter")
         }
-    }
-
-    fun cancelFineTuning() {
-        fineTuneJob?.cancel()
-        fineTuneJob = null
-        FineTuneEngine.updateState {
-            it.copy(isTraining = false, statusText = "Training paused.")
-        }
-        emitSnackbar("Fine-tuning cancelled")
     }
 
     fun cancelModelDownload() {

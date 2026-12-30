@@ -191,8 +191,7 @@ fun FileTreeSidebar(
         )
     }
 
-    if (fileToRename != null) {
-        val targetOld = fileToRename!!
+    fileToRename?.let { targetOld ->
         AlertDialog(
             onDismissRequest = { fileToRename = null },
             title = { Text("Rename File", fontWeight = FontWeight.Bold) },
@@ -234,8 +233,7 @@ fun FileTreeSidebar(
         )
     }
 
-    if (fileToDelete != null) {
-        val targetDelete = fileToDelete!!
+    fileToDelete?.let { targetDelete ->
         AlertDialog(
             onDismissRequest = { fileToDelete = null },
             title = { Text("Delete File", fontWeight = FontWeight.Bold) },
@@ -433,28 +431,24 @@ private fun FileTreeNodeItem(
                     )
                     IconButton(
                         onClick = { onInitiateRename(node.path) },
-                        modifier = Modifier
-                            .size(22.dp)
-                            .testTag("sidebar_rename_file_${node.name}")
+                        modifier = Modifier.testTag("sidebar_rename_file_${node.name}")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Edit,
                             contentDescription = "Rename ${node.name}",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                     IconButton(
                         onClick = { onInitiateDelete(node.path) },
-                        modifier = Modifier
-                            .size(22.dp)
-                            .testTag("sidebar_delete_file_${node.name}")
+                        modifier = Modifier.testTag("sidebar_delete_file_${node.name}")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Delete ${node.name}",
                             tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }

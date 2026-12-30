@@ -6,6 +6,7 @@ import com.example.apkgod.data.GradleLogParserEngine
 import com.example.apkgod.data.GradleTaskStatus
 import com.example.apkgod.data.TerminalLogEntry
 import com.example.apkgod.data.TerminalLogType
+import com.example.apkgod.viewmodel.ApkBuildLogLine
 import com.example.apkgod.viewmodel.ConsoleLogLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -139,5 +140,86 @@ class GradleLogParserEngineTest {
         assertTrue(report.contains("Outcome: BUILD SUCCESSFUL in 5s"))
         assertTrue(report.contains("Tasks: 1/1 completed"))
         assertTrue(report.contains("> Task :app:assembleRelease"))
+    }
+
+    @Test
+    fun ignoresAiParseErrorsAndDoesNotTreatModelIdsAsFilePaths() {
+        val logs = listOf(
+            TerminalLogEntry(
+                id = 10L,
+                type = TerminalLogType.ERROR,
+                level = ConsoleLogLevel.ERROR,
+                tag = "AI_PARSE",
+                message = "AI response did not contain extractable source files — workspace was not updated.",
+                source = "gemini-3.8-flash"
+            ),
+            TerminalLogEntry(
+                id = 11L,
+                type = TerminalLogType.ERROR,
+                level = ConsoleLogLevel.ERROR,
+                tag = "BUILD",
+                message = "Execution failed for task ':app:compileDebugKotlin'.",
+                source = "gemini-3.8-flash"
+            )
+        )
+        val snapshot = GradleLogParserEngine.parseLogs(logs)
+        assertEquals(1, snapshot.errors.size)
+        assertEquals("Execution failed for task ':app:compileDebugKotlin'.", snapshot.errors.first().message)
+        assertEquals(null, snapshot.errors.first().filePath)
+    }
+
+    @Test
+    fun groupsApkBuildLogsIntoChronologicalTaskSectionsWithStatusesAndCounts() {
+        val logs = listOf(
+            ApkBuildLogLine(id = 1L, timestamp = 1000L, text = "> Initializing Gradle Build Worker Service..."),
+            ApkBuildLogLine(id = 2L, timestamp = 1100L, text = "> Task :app:preBuild UP-TO-DATE"),
+            ApkBuildLogLine(id = 3L, timestamp = 1200L, text = "> Task :app:compileDebugKotlin FROM-CACHE"),
+            ApkBuildLogLine(id = 4L, timestamp = 1300L, text = "> Task :app:packageDebug"),
+            ApkBuildLogLine(id = 5L, timestamp = 1400L, level = ConsoleLogLevel.WARNING, text = "w: Main.kt:12: Deprecated helper"),
+            ApkBuildLogLine(id = 6L, timestamp = 2000L, level = ConsoleLogLevel.ERROR, text = "e: Main.kt:20: Type mismatch"),
+            ApkBuildLogLine(id = 7L, timestamp = 2100L, level = ConsoleLogLevel.ERROR, text = "Execution failed for task ':app:packageDebug'.")
+        )
+
+        val sections = GradleLogParserEngine.buildTaskSectionsFromApkLogs(
+            logs = logs,
+            isBuildRunning = false,
+            isError = true
+        )
+
+        assertEquals(4, sections.size)
+        assertEquals("Setup & Configuration", sections[0].title)
+        assertEquals(GradleTaskStatus.COMPLETED, sections[0].status)
+        assertEquals(1, sections[0].lines.size)
+
+        assertEquals(":app:preBuild", sections[1].title)
+        assertEquals(GradleTaskStatus.UP_TO_DATE, sections[1].status)
+
+        assertEquals(":app:compileDebugKotlin", sections[2].title)
+        assertEquals(GradleTaskStatus.FROM_CACHE, sections[2].status)
+
+        assertEquals(":app:packageDebug", sections[3].title)
+        assertEquals(GradleTaskStatus.FAILED, sections[3].status)
+        assertEquals(4, sections[3].lines.size)
+        assertEquals(2, sections[3].errorCount)
+        assertEquals(1, sections[3].warningCount)
+        assertEquals(800L, sections[3].durationMs)
+    }
+
+    @Test
+    fun keepsLastSectionRunningWhileBuildIsActive() {
+        val logs = listOf(
+            ApkBuildLogLine(id = 1L, timestamp = 1000L, text = "> Task :app:lintCheck"),
+            ApkBuildLogLine(id = 2L, timestamp = 1500L, text = "> Task :app:assembleDebug")
+        )
+
+        val sections = GradleLogParserEngine.buildTaskSectionsFromApkLogs(
+            logs = logs,
+            isBuildRunning = true,
+            isError = false
+        )
+
+        assertEquals(2, sections.size)
+        assertEquals(GradleTaskStatus.COMPLETED, sections[0].status)
+        assertEquals(GradleTaskStatus.RUNNING, sections[1].status)
     }
 }

@@ -199,4 +199,53 @@ class LivePreviewBundlerTest {
             assertTrue("Preset ${preset.id} missing script", injected.contains("<script"))
         }
     }
+
+    @Test
+    fun `bundleWebProject injects viewport meta and moves deferred head scripts before closing body`() {
+        val files = linkedMapOf(
+            "index.html" to """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <title>Calc</title>
+                    <link rel="stylesheet" href="style.css">
+                    <script src="script.js" defer></script>
+                </head>
+                <body>
+                    <div id="display">0</div>
+                </body>
+                </html>
+            """.trimIndent(),
+            "style.css" to "#display { font-size: 24px; }",
+            "script.js" to "document.getElementById('display').textContent = '123';"
+        )
+
+        val bundled = LivePreviewBundler.bundleWebProject(files)
+        assertTrue(bundled.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"))
+
+        val bodyStartIdx = bundled.indexOf("<body>")
+        val scriptIdx = bundled.indexOf("document.getElementById('display')")
+        val bodyCloseIdx = bundled.indexOf("</body>")
+        assertTrue("Script should appear after <body>", scriptIdx > bodyStartIdx)
+        assertTrue("Script should appear before </body>", scriptIdx < bodyCloseIdx)
+    }
+
+    @Test
+    fun `bundleWebProject resolves subfolder index html and unique basename stylesheet fallback`() {
+        val files = linkedMapOf(
+            "app/index.html" to """
+                <!DOCTYPE html>
+                <html>
+                <head><link rel="stylesheet" href="/assets/theme.css"></head>
+                <body><main id="app">Ready</main><script src="/assets/logic.js"></script></body>
+                </html>
+            """.trimIndent(),
+            "public/theme.css" to "main { color: cyan; }",
+            "public/logic.js" to "console.log('BASENAME_OK');"
+        )
+
+        val bundled = LivePreviewBundler.bundleWebProject(files)
+        assertTrue(bundled.contains("color: cyan;"))
+        assertTrue(bundled.contains("BASENAME_OK"))
+    }
 }

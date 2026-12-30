@@ -73,12 +73,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.apkgod.data.AiRefactorUiState
 import com.example.apkgod.data.AppIconGeneratorEngine
 import com.example.apkgod.data.AppThemeMode
 import com.example.apkgod.data.CodeAutocompleteEngine
 import com.example.apkgod.data.CodeFormatter
 import com.example.apkgod.data.CodeSuggestion
+import com.example.apkgod.data.DeviceMemoryProfile
 import com.example.apkgod.data.DiagnosticSeverity
 import com.example.apkgod.data.EditorTheme
 import com.example.apkgod.data.SuggestionKind
@@ -96,14 +98,17 @@ private val QUICK_SYMBOLS = listOf(
 fun CodeScreen(
     viewModel: MainViewModel,
     onOpenTerminal: () -> Unit = {},
+    isSplitPreviewActive: Boolean = false,
+    onOpenCheckpoints: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val projectFiles by viewModel.projectFiles.collectAsState()
-    val activeFilePath by viewModel.activeFilePath.collectAsState()
-    val aiCompletionState by viewModel.aiCompletions.collectAsState()
-    val aiSettings by viewModel.aiSettings.collectAsState()
-    val compilationStatus by viewModel.compilationStatus.collectAsState()
-    val aiRefactorState by viewModel.aiRefactorState.collectAsState()
+    val projectFiles by viewModel.projectFiles.collectAsStateWithLifecycle()
+    val activeFilePath by viewModel.activeFilePath.collectAsStateWithLifecycle()
+    val aiCompletionState by viewModel.aiCompletions.collectAsStateWithLifecycle()
+    val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val compilationStatus by viewModel.compilationStatus.collectAsStateWithLifecycle()
+    val aiRefactorState by viewModel.aiRefactorState.collectAsStateWithLifecycle()
+    val checkpoints by viewModel.checkpoints.collectAsStateWithLifecycle()
     val adaptiveSpec = LocalAdaptiveDisplaySpec.current
     val haptic = LocalHapticFeedback.current
     val clipboardManager = LocalClipboardManager.current
@@ -158,9 +163,8 @@ fun CodeScreen(
         EmptyProjectState(
             icon = Icons.Default.Code,
             title = "No project yet",
-            subtitle = "Start chatting to generate an app or load the starter template.",
+            subtitle = "Start a build or import a project to edit code.",
             onGoToChat = { viewModel.selectTab(0) },
-            onLoadStarter = { viewModel.loadStarterProject() },
             onImportProject = { viewModel.openProjectImportSheet() },
             modifier = modifier.testTag("code_empty_state")
         )
@@ -186,6 +190,14 @@ fun CodeScreen(
     val redoStack = remember(activeFilePath) { mutableStateListOf<TextFieldValue>() }
     var isUndoRedoAction by remember { mutableStateOf(false) }
 
+    val pushUndoSnapshot: (TextFieldValue) -> Unit = { snapshot ->
+        val limit = DeviceMemoryProfile.editorUndoLimit()
+        while (undoStack.size >= limit) {
+            undoStack.removeAt(0)
+        }
+        undoStack.add(snapshot)
+    }
+
     var showFindReplace by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
@@ -194,6 +206,10 @@ fun CodeScreen(
     val handleUndo: () -> Unit = {
         if (undoStack.isNotEmpty()) {
             isUndoRedoAction = true
+            val limit = DeviceMemoryProfile.editorUndoLimit()
+            while (redoStack.size >= limit) {
+                redoStack.removeAt(0)
+            }
             redoStack.add(textFieldValue)
             val prev = undoStack.removeLast()
             textFieldValue = prev
@@ -205,7 +221,7 @@ fun CodeScreen(
     val handleRedo: () -> Unit = {
         if (redoStack.isNotEmpty()) {
             isUndoRedoAction = true
-            undoStack.add(textFieldValue)
+            pushUndoSnapshot(textFieldValue)
             val next = redoStack.removeLast()
             textFieldValue = next
             viewModel.updateFileContent(activeFilePath, next.text)
@@ -325,7 +341,7 @@ fun CodeScreen(
         activeFileDiagnostics.groupBy { it.lineNumber }
     }
 
-    val pendingJumpToLine by viewModel.pendingJumpToLine.collectAsState()
+    val pendingJumpToLine by viewModel.pendingJumpToLine.collectAsStateWithLifecycle()
 
     LaunchedEffect(pendingJumpToLine, activeFilePath, activeContent) {
         val target = pendingJumpToLine
@@ -441,18 +457,22 @@ fun CodeScreen(
 
     val accentPalette = LocalAppAccentPalette.current
     val isLightMode = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val isCompactPane = adaptiveSpec.isCompactHeight || isSplitPreviewActive
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(
+                horizontal = if (isCompactPane) 10.dp else 20.dp,
+                vertical = if (isCompactPane) 6.dp else 12.dp
+            )
             .testTag("code_screen")
     ) {
-        // 1. File Tabs: Height 44.dp, Corner 14.dp, Selected Amber Black Bold, Unselected Grey
+        // 1. File Tabs: Height 44.dp (38.dp in compact split), Corner 14.dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
+                .padding(bottom = if (isCompactPane) 6.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -466,7 +486,7 @@ fun CodeScreen(
                 ),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .height(44.dp)
+                    .height(if (isCompactPane) 38.dp else 44.dp)
                     .testTag("toggle_file_tree_sidebar_btn")
             ) {
                 Row(
@@ -514,7 +534,7 @@ fun CodeScreen(
                         border = if (isSelected || isLightMode) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .height(44.dp)
+                            .height(if (isCompactPane) 38.dp else 44.dp)
                             .testTag("file_chip_$path")
                     ) {
                         Row(
@@ -634,37 +654,61 @@ fun CodeScreen(
                     status = compilationStatus,
                     onClick = { showCompilationReportSheet = true }
                 )
-                Surface(
-                    onClick = {
-                        viewModel.refreshPreviewNow()
-                        viewModel.selectTab(1)
-                    },
-                    shape = RoundedCornerShape(999.dp),
-                    color = accentPalette.primary.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, accentPalette.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .defaultMinSize(minHeight = 36.dp)
-                        .testTag("code_quick_preview_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                if (checkpoints.isNotEmpty()) {
+                    val latestVersion = checkpoints.last().versionNumber
+                    Surface(
+                        onClick = onOpenCheckpoints,
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minHeight = 36.dp)
+                            .testTag("code_checkpoints_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Open Preview",
-                            tint = accentPalette.primary,
-                            modifier = Modifier.size(13.dp)
-                        )
                         Text(
-                            text = "Preview",
-                            color = accentPalette.primary,
+                            text = "v$latestVersion",
+                            color = MaterialTheme.colorScheme.primary,
                             fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                         )
+                    }
+                }
+                if (!isSplitPreviewActive) {
+                    Surface(
+                        onClick = {
+                            viewModel.refreshPreviewNow()
+                            viewModel.selectTab(1)
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = accentPalette.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, accentPalette.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minHeight = 36.dp)
+                            .testTag("code_quick_preview_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Open Preview",
+                                tint = accentPalette.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Preview",
+                                color = accentPalette.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -903,24 +947,6 @@ fun CodeScreen(
 
                 IconButton(
                     onClick = {
-                        val formatted = CodeFormatter.format(textFieldValue.text, activeFilePath)
-                        textFieldValue = TextFieldValue(text = formatted, selection = TextRange(formatted.length))
-                        viewModel.updateFileContent(activeFilePath, formatted)
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.showToast("Formatted & auto-indented code")
-                    },
-                    modifier = Modifier.testTag("format_code_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoFixHigh,
-                        contentDescription = "Format and auto-indent code",
-                        tint = accentPalette.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
                         showLineNumbers = !showLineNumbers
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.showToast(if (showLineNumbers) "Line numbers shown" else "Line numbers hidden")
@@ -982,27 +1008,30 @@ fun CodeScreen(
             }
         }
 
-        if (adaptiveSpec.isCompactWidth && !adaptiveSpec.isLandscape) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                fileMetaRow(Modifier.fillMaxWidth())
-                formattingToolsRow(Modifier.fillMaxWidth())
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = if (adaptiveSpec.isCompactHeight) 4.dp else 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                fileMetaRow(Modifier.weight(1f))
-                Spacer(modifier = Modifier.width(6.dp))
-                formattingToolsRow(Modifier)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stackMetaAndTools = maxWidth < 520.dp
+            if (stackMetaAndTools) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    fileMetaRow(Modifier.fillMaxWidth())
+                    formattingToolsRow(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (isCompactPane) 4.dp else 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    fileMetaRow(Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    formattingToolsRow(Modifier)
+                }
             }
         }
 
@@ -1568,8 +1597,7 @@ fun CodeScreen(
                                                         textFieldValue.text.substring(s, e)
                                                     } else ""
                                                     if (selectedText.equals(searchQuery, ignoreCase = ignoreCase)) {
-                                                        if (undoStack.size >= 50) undoStack.removeAt(0)
-                                                        undoStack.add(textFieldValue)
+                                                        pushUndoSnapshot(textFieldValue)
                                                         redoStack.clear()
                                                         val start = textFieldValue.selection.min
                                                         val end = textFieldValue.selection.max
@@ -1599,8 +1627,7 @@ fun CodeScreen(
                                             onClick = {
                                                 val ignoreCase = !matchCase
                                                 if (searchQuery.isNotBlank() && textFieldValue.text.contains(searchQuery, ignoreCase = ignoreCase)) {
-                                                    if (undoStack.size >= 50) undoStack.removeAt(0)
-                                                    undoStack.add(textFieldValue)
+                                                    pushUndoSnapshot(textFieldValue)
                                                     redoStack.clear()
                                                     val newText = textFieldValue.text.replace(searchQuery, replaceQuery, ignoreCase = ignoreCase)
                                                     textFieldValue = TextFieldValue(text = newText, selection = TextRange(0))
@@ -1663,8 +1690,7 @@ fun CodeScreen(
                                         snippets.forEach { (label, body) ->
                                             AssistChip(
                                                 onClick = {
-                                                    if (undoStack.size >= 50) undoStack.removeAt(0)
-                                                    undoStack.add(textFieldValue)
+                                                    pushUndoSnapshot(textFieldValue)
                                                     redoStack.clear()
                                                     val pos = textFieldValue.selection.start.coerceIn(0, textFieldValue.text.length)
                                                     val updated = textFieldValue.text.substring(0, pos) + body + textFieldValue.text.substring(pos)
@@ -1782,8 +1808,7 @@ fun CodeScreen(
                                         onValueChange = { newValue ->
                                             val textChanged = newValue.text != textFieldValue.text
                                             if (!isUndoRedoAction && textChanged) {
-                                                if (undoStack.size >= 50) undoStack.removeAt(0)
-                                                undoStack.add(textFieldValue)
+                                                pushUndoSnapshot(textFieldValue)
                                                 redoStack.clear()
                                             }
                                             isUndoRedoAction = false
@@ -1916,7 +1941,7 @@ fun CodeScreen(
                             viewModel.requestRefactoring(path, code, scope, goal, custom, sStart, sEnd)
                         },
                         onApplyProposal = { proposal ->
-                            undoStack.add(textFieldValue)
+                            pushUndoSnapshot(textFieldValue)
                             val updated = viewModel.applyRefactorProposal(proposal)
                             textFieldValue = TextFieldValue(text = updated)
                             viewModel.showToast("Refactoring applied to $activeFilePath")
@@ -1986,7 +2011,7 @@ fun CodeScreen(
                             viewModel.requestRefactoring(path, code, scope, goal, custom, sStart, sEnd)
                         },
                         onApplyProposal = { proposal ->
-                            undoStack.add(textFieldValue)
+                            pushUndoSnapshot(textFieldValue)
                             val updated = viewModel.applyRefactorProposal(proposal)
                             textFieldValue = TextFieldValue(text = updated)
                             viewModel.showToast("Refactoring applied to $activeFilePath")

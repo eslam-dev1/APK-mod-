@@ -18,11 +18,11 @@ import com.example.apkgod.data.AppThemeMode
 
 @Immutable
 data class AppAccentPalette(
-    val option: AccentColorOption = AccentColorOption.AMBER,
-    val primary: Color = AmberPrimary,
-    val gradientEnd: Color = AmberGradientEnd,
-    val softBox: Color = AmberIconBox,
-    val onPrimary: Color = AmberOnPrimary
+    val option: AccentColorOption = AccentColorOption.SKY,
+    val primary: Color = SkyPrimary,
+    val gradientEnd: Color = SkyHighlight,
+    val softBox: Color = SkySoftDark,
+    val onPrimary: Color = SkyOnPrimary
 )
 
 val LocalAppAccentPalette = staticCompositionLocalOf { AppAccentPalette() }
@@ -33,16 +33,16 @@ fun accentPaletteFor(option: AccentColorOption, darkTheme: Boolean): AppAccentPa
         primary = Color(option.primaryHex),
         gradientEnd = Color(option.gradientEndHex),
         softBox = Color(if (darkTheme) option.softBoxDarkHex else option.softBoxLightHex),
-        onPrimary = if (option.darkTextOnPrimary) Color(0xFF111111) else Color.White
+        onPrimary = if (option.darkTextOnPrimary) Color(0xFF06131C) else Color.White
     )
 
 private fun buildDarkColorScheme(accent: AppAccentPalette) = darkColorScheme(
     primary = accent.primary,
     onPrimary = accent.onPrimary,
     primaryContainer = accent.softBox,
-    onPrimaryContainer = if (accent.option == AccentColorOption.AMBER) Color(0xFFFFE0B2) else Color.White,
-    secondary = SunsetSecondary,
-    onSecondary = SunsetOnSecondary,
+    onPrimaryContainer = if (accent.option == AccentColorOption.SKY) SkyHighlight else Color.White,
+    secondary = IndigoSecondary,
+    onSecondary = SlateOnSecondary,
     tertiary = EmeraldTertiary,
     background = DarkBackground,
     onBackground = DarkOnBackground,
@@ -51,6 +51,7 @@ private fun buildDarkColorScheme(accent: AppAccentPalette) = darkColorScheme(
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkOnSurfaceVariant,
     outline = DarkOutline,
+    outlineVariant = DarkOutline,
     error = DarkError,
     errorContainer = DarkErrorContainer,
     onErrorContainer = DarkOnErrorContainer
@@ -60,7 +61,7 @@ private fun buildLightColorScheme(accent: AppAccentPalette) = lightColorScheme(
     primary = accent.primary,
     onPrimary = accent.onPrimary,
     primaryContainer = accent.softBox,
-    onPrimaryContainer = Color(0xFF111111),
+    onPrimaryContainer = Color(0xFF0F172A),
     secondary = LightSecondary,
     onSecondary = Color.White,
     tertiary = EmeraldTertiary,
@@ -71,6 +72,7 @@ private fun buildLightColorScheme(accent: AppAccentPalette) = lightColorScheme(
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceVariant,
     outline = LightOutline,
+    outlineVariant = LightOutline,
     error = LightError,
     errorContainer = LightErrorContainer,
     onErrorContainer = LightOnErrorContainer
@@ -79,7 +81,7 @@ private fun buildLightColorScheme(accent: AppAccentPalette) = lightColorScheme(
 @Composable
 fun ApkGodTheme(
     themeMode: AppThemeMode = AppThemeMode.DARK,
-    accentColor: AccentColorOption = AccentColorOption.AMBER,
+    accentColor: AccentColorOption = AccentColorOption.SKY,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {

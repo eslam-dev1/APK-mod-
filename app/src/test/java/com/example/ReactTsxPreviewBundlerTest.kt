@@ -160,4 +160,29 @@ class ReactTsxPreviewBundlerTest {
         assertTrue(bundled.contains("candidates.push(cleanPath(\"src/\" + trimmed))"))
         assertTrue(bundled.contains("tailwindcss"))
     }
+
+    @Test
+    fun `bundleWebProject handles subfolder React apps and injects named export and timeout fallbacks`() {
+        val files = linkedMapOf(
+            "web-app/index.html" to """
+                <!DOCTYPE html>
+                <html><body><div id="app"></div><script type="module" src="./src/main.tsx"></script></body></html>
+            """.trimIndent(),
+            "web-app/src/main.tsx" to """
+                export { App } from './App';
+            """.trimIndent(),
+            "web-app/src/App.tsx" to """
+                export function App() { return <div>Subfolder Ready</div>; }
+            """.trimIndent()
+        )
+
+        val bundled = LivePreviewBundler.bundleWebProject(files)
+        assertTrue(bundled.contains("var ENTRY = \"web-app/src/main.tsx\""))
+        assertTrue(bundled.contains("var FALLBACK_APP = \"web-app/src/App.tsx\""))
+        assertTrue(bundled.contains("var BASE_DIR = \"web-app\""))
+        assertTrue(bundled.contains("pickExportedComponent"))
+        assertTrue(bundled.contains("document.getElementById(\"app\")"))
+        assertTrue(bundled.contains("reactMod.createElement"))
+        assertTrue(bundled.contains("Timed out loading "))
+    }
 }

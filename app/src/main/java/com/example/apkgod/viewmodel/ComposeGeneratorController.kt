@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -158,13 +159,17 @@ class ComposeGeneratorController(
             while (true) {
                 delay(1_000L)
                 elapsed += 1
-                val cur = _uiState.value
-                if (cur is ComposeGenUiState.Generating) {
-                    // Only updates the real elapsed clock — never fakes progressPercent or stages.
-                    _uiState.value = cur.copy(elapsedSeconds = elapsed)
-                } else {
-                    break
+                var stillGenerating = false
+                _uiState.update { cur ->
+                    if (cur is ComposeGenUiState.Generating) {
+                        stillGenerating = true
+                        // Only updates the real elapsed clock — never fakes progressPercent or stages.
+                        cur.copy(elapsedSeconds = elapsed)
+                    } else {
+                        cur
+                    }
                 }
+                if (!stillGenerating) break
             }
         }
 
@@ -182,20 +187,23 @@ class ComposeGeneratorController(
                             val totalChars = buffer.length
                             val snapshot = buffer.toString()
                             val tail = if (snapshot.length > 480) snapshot.takeLast(480) else snapshot
-                            val cur = _uiState.value
-                            if (cur is ComposeGenUiState.Generating) {
-                                val nextPct = com.example.apkgod.data.AiProgressCalculator.streamingPercent(
-                                    receivedChars = totalChars,
-                                    expectedChars = expectedOutputChars,
-                                    currentPercent = cur.progressPercent
-                                )
-                                _uiState.value = cur.copy(
-                                    stageLabel = "Streaming code… (${com.example.apkgod.data.AiProgressCalculator.formatBytes(totalChars)})",
-                                    progressPercent = nextPct,
-                                    receivedChars = totalChars,
-                                    estimatedTokens = (totalChars / 4).coerceAtLeast(1),
-                                    partialPreview = tail
-                                )
+                            _uiState.update { cur ->
+                                if (cur is ComposeGenUiState.Generating) {
+                                    val nextPct = com.example.apkgod.data.AiProgressCalculator.streamingPercent(
+                                        receivedChars = totalChars,
+                                        expectedChars = expectedOutputChars,
+                                        currentPercent = cur.progressPercent
+                                    )
+                                    cur.copy(
+                                        stageLabel = "Streaming code… (${com.example.apkgod.data.AiProgressCalculator.formatBytes(totalChars)})",
+                                        progressPercent = nextPct,
+                                        receivedChars = totalChars,
+                                        estimatedTokens = (totalChars / 4).coerceAtLeast(1),
+                                        partialPreview = tail
+                                    )
+                                } else {
+                                    cur
+                                }
                             }
                         }
                     }
@@ -212,11 +220,15 @@ class ComposeGeneratorController(
                     partialPreview = rawResponse.takeLast(480)
                 )
 
+                val includeRoom = _selectedFeatures.value.contains(ComposeFeatureModule.ROOM_DATABASE) ||
+                    com.example.apkgod.data.RoomSchemaGenerator.isRoomRequestedInPrompt(idea)
                 val parsed = withContext(Dispatchers.Default) {
                     ComposeCodeGeneratorEngine.parseResponse(
                         rawResponse = rawResponse,
                         fallbackAppName = targetAppName,
-                        fallbackPackageName = targetPackage
+                        fallbackPackageName = targetPackage,
+                        includeRoomDatabase = includeRoom,
+                        ideaHint = idea
                     )
                 }
 

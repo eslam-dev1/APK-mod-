@@ -20,14 +20,16 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
@@ -45,7 +47,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.testTag
@@ -55,7 +56,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.apkgod.data.ProviderType
 import com.example.apkgod.ui.theme.LocalAppAccentPalette
 import com.example.apkgod.viewmodel.CompiledApkRecord
 import com.example.apkgod.viewmodel.MainViewModel
@@ -65,31 +65,36 @@ import com.example.apkgod.viewmodel.MainViewModel
 fun MainTopBar(
     selectedTab: Int,
     screenSubtitle: String,
-    selectedProvider: ProviderType,
-    isLightMode: Boolean,
     isNarrowPhone: Boolean,
     consoleBadgeErrors: Int,
     showOverflowMenu: Boolean,
     lastCompiledApk: CompiledApkRecord?,
-    isHubSubRoute: Boolean,
+    isSubRoute: Boolean,
     haptic: HapticFeedback,
     onBackFromSubRoute: () -> Unit,
     onTitleClick: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenSessions: () -> Unit,
     onNewChat: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onOpenOfflineModels: () -> Unit,
     onToggleOverflowMenu: (Boolean) -> Unit,
     onOpenBuildApkDialog: () -> Unit,
     onExportApk: () -> Unit,
-    onLoadSampleNotepad: () -> Unit,
     onOpenWorkspaceExportSheet: () -> Unit,
     onOpenProjectImportSheet: () -> Unit = {},
     onOpenComposeGenerator: () -> Unit = {},
     showSplitPreviewToggle: Boolean = false,
     isSplitPreviewEnabled: Boolean = false,
-    onToggleSplitPreview: () -> Unit = {}
+    onToggleSplitPreview: () -> Unit = {},
+    checkpointsCount: Int = 0,
+    onOpenCheckpoints: () -> Unit = {}
 ) {
     val accentPalette = LocalAppAccentPalette.current
+    val isSettingsRoute = selectedTab == MainViewModel.TAB_SETTINGS
+    val isBuildTab = selectedTab == MainViewModel.TAB_CHAT
+
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxWidth()
@@ -97,17 +102,17 @@ fun MainTopBar(
         Column(modifier = Modifier.fillMaxWidth()) {
             TopAppBar(
                 navigationIcon = {
-                    if (isHubSubRoute) {
+                    if (isSubRoute) {
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onBackFromSubRoute()
                             },
-                            modifier = Modifier.testTag("top_bar_back_to_hub")
+                            modifier = Modifier.testTag("top_bar_back_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back to Workspace Hub",
+                                contentDescription = "Back to Build",
                                 tint = MaterialTheme.colorScheme.onBackground
                             )
                         }
@@ -116,28 +121,27 @@ fun MainTopBar(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isNarrowPhone) 10.dp else 12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onTitleClick)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = isBuildTab, onClick = onTitleClick)
                             .padding(vertical = 2.dp)
                             .testTag("active_model_subtitle")
                     ) {
-                        if (!isHubSubRoute) {
+                        if (!isSubRoute) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isLightMode) Color(0xFF1A1D24) else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, accentPalette.primary.copy(alpha = 0.45f)),
-                                shadowElevation = if (isLightMode) 4.dp else 0.dp,
-                                modifier = Modifier.size(48.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.size(if (isNarrowPhone) 32.dp else 36.dp)
                             ) {
                                 Image(
                                     painter = painterResource(id = R.drawable.ic_launcher_foreground),
                                     contentDescription = "Ai ApkBuild",
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(4.dp)
+                                        .padding(3.dp)
                                 )
                             }
                         }
@@ -149,9 +153,9 @@ fun MainTopBar(
                             Text(
                                 text = "Ai ApkBuild",
                                 color = MaterialTheme.colorScheme.onBackground,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = if (isHubSubRoute) 18.sp else 22.sp,
-                                lineHeight = if (isHubSubRoute) 22.sp else 26.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = if (isSubRoute) 17.sp else if (isNarrowPhone) 16.sp else 18.sp,
+                                lineHeight = 20.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -161,20 +165,20 @@ fun MainTopBar(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(7.dp)
+                                        .size(6.dp)
                                         .clip(CircleShape)
                                         .background(accentPalette.primary)
                                 )
                                 Text(
                                     text = screenSubtitle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 14.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (selectedTab != MainViewModel.TAB_SETTINGS) {
+                                if (isBuildTab) {
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowDown,
                                         contentDescription = "Switch model",
@@ -187,73 +191,18 @@ fun MainTopBar(
                     }
                 },
                 actions = {
-                    if (showSplitPreviewToggle && (selectedTab == MainViewModel.TAB_CHAT || selectedTab == MainViewModel.TAB_CODE)) {
+                    if (!isSettingsRoute) {
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleSplitPreview()
+                                onOpenSettings()
                             },
-                            modifier = Modifier.testTag("top_bar_split_preview_btn")
+                            modifier = Modifier.testTag("top_bar_settings_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.DesktopWindows,
-                                contentDescription = if (isSplitPreviewEnabled) "Close Split Preview" else "Open Split Preview",
-                                tint = if (isSplitPreviewEnabled) accentPalette.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    if (selectedTab == MainViewModel.TAB_CHAT && !isNarrowPhone) {
-                        IconButton(
-                            onClick = onOpenSessions,
-                            modifier = Modifier.testTag("sessions_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.History,
-                                contentDescription = "Saved Chats",
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Settings",
                                 tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onNewChat()
-                            },
-                            modifier = Modifier.testTag("new_chat_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AddComment,
-                                contentDescription = "New Chat",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenTerminal()
-                        },
-                        modifier = Modifier.testTag("terminal_logs_button")
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (consoleBadgeErrors > 0) {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.error,
-                                        contentColor = MaterialTheme.colorScheme.onError
-                                    ) {
-                                        Text("${consoleBadgeErrors.coerceAtMost(99)}", fontSize = 10.sp)
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Terminal,
-                                contentDescription = "Console Output",
-                                tint = when {
-                                    selectedTab == MainViewModel.TAB_CONSOLE -> accentPalette.primary
-                                    consoleBadgeErrors > 0 -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                }
                             )
                         }
                     }
@@ -262,51 +211,33 @@ fun MainTopBar(
                             onClick = { onToggleOverflowMenu(true) },
                             modifier = Modifier.testTag("top_bar_menu_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = "Project menu",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
+                            BadgedBox(
+                                badge = {
+                                    if (consoleBadgeErrors > 0) {
+                                        Badge(containerColor = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "More tools",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                         DropdownMenu(
                             expanded = showOverflowMenu,
                             onDismissRequest = { onToggleOverflowMenu(false) },
                             containerColor = MaterialTheme.colorScheme.surface
                         ) {
+                            MenuSectionHeader("Create")
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Saved Chats",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.History,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    onToggleOverflowMenu(false)
-                                    onOpenSessions()
-                                },
-                                modifier = Modifier.testTag("sessions_menu_item")
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "New Chat",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                },
+                                text = { Text("New Chat", color = MaterialTheme.colorScheme.onSurface) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.AddComment,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                        tint = accentPalette.primary
                                     )
                                 },
                                 onClick = {
@@ -316,18 +247,27 @@ fun MainTopBar(
                                 modifier = Modifier.testTag("new_chat_menu_item")
                             )
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Compose Generator",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
+                                text = { Text("Saved Chats", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
+                                onClick = {
+                                    onToggleOverflowMenu(false)
+                                    onOpenSessions()
+                                },
+                                modifier = Modifier.testTag("sessions_menu_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Compose Generator", color = MaterialTheme.colorScheme.onSurface) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.AutoAwesome,
                                         contentDescription = null,
-                                        tint = Color(0xFF7F52FF)
+                                        tint = accentPalette.primary
                                     )
                                 },
                                 onClick = {
@@ -336,104 +276,111 @@ fun MainTopBar(
                                 },
                                 modifier = Modifier.testTag("compose_generator_menu_item")
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                            if (showSplitPreviewToggle &&
+                                (selectedTab == MainViewModel.TAB_CHAT || selectedTab == MainViewModel.TAB_CODE)
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (isSplitPreviewEnabled) "Close Split Preview" else "Split Preview",
+                                            color = if (isSplitPreviewEnabled) accentPalette.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.ViewColumn,
+                                            contentDescription = null,
+                                            tint = if (isSplitPreviewEnabled) accentPalette.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        onToggleOverflowMenu(false)
+                                        onToggleSplitPreview()
+                                    },
+                                    modifier = Modifier.testTag("split_preview_menu_item")
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            MenuSectionHeader("Tools")
+                            DropdownMenuItem(
+                                text = { Text("Icon & Splash Studio", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Palette,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    onToggleOverflowMenu(false)
+                                    onOpenStudio()
+                                },
+                                modifier = Modifier.testTag("studio_menu_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Offline LLM Manager", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Memory,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    onToggleOverflowMenu(false)
+                                    onOpenOfflineModels()
+                                },
+                                modifier = Modifier.testTag("offline_llm_menu_item")
+                            )
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Terminal Logs",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
+                                        text = if (consoleBadgeErrors > 0) "Console & Logs ($consoleBadgeErrors)" else "Console & Logs",
+                                        color = if (consoleBadgeErrors > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                     )
                                 },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.Terminal,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                        tint = if (consoleBadgeErrors > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
                                 onClick = {
                                     onToggleOverflowMenu(false)
                                     onOpenTerminal()
                                 },
-                                modifier = Modifier.testTag("terminal_menu_item")
+                                modifier = Modifier.testTag("console_menu_item")
                             )
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Build APK",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
+                                        text = if (checkpointsCount > 0) "Build Checkpoints ($checkpointsCount)" else "Build Checkpoints",
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Default.Android,
+                                        imageVector = Icons.Default.History,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
                                 onClick = {
                                     onToggleOverflowMenu(false)
-                                    onOpenBuildApkDialog()
+                                    onOpenCheckpoints()
                                 },
-                                modifier = Modifier.testTag("build_apk_menu_item")
+                                modifier = Modifier.testTag("checkpoints_menu_item")
                             )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            MenuSectionHeader("Project")
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (lastCompiledApk != null) "Export Compiled APK" else "Export App APK",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Download,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    onToggleOverflowMenu(false)
-                                    onExportApk()
-                                },
-                                modifier = Modifier.testTag("export_apk_to_storage_menu_item")
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Load Sample: Notepad",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Description,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    onToggleOverflowMenu(false)
-                                    onLoadSampleNotepad()
-                                },
-                                modifier = Modifier.testTag("load_sample_notepad_menu_item")
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Import ZIP / GitHub",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                },
+                                text = { Text("Import ZIP / GitHub", color = MaterialTheme.colorScheme.onSurface) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.UploadFile,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
                                 onClick = {
@@ -443,18 +390,12 @@ fun MainTopBar(
                                 modifier = Modifier.testTag("import_project_menu_item")
                             )
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Export / Share ZIP",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                },
+                                text = { Text("Export ZIP", color = MaterialTheme.colorScheme.onSurface) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.Archive,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
                                 onClick = {
@@ -463,6 +404,43 @@ fun MainTopBar(
                                 },
                                 modifier = Modifier.testTag("export_project_menu_item")
                             )
+                            DropdownMenuItem(
+                                text = { Text("Build APK", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Android,
+                                        contentDescription = null,
+                                        tint = accentPalette.primary
+                                    )
+                                },
+                                onClick = {
+                                    onToggleOverflowMenu(false)
+                                    onOpenBuildApkDialog()
+                                },
+                                modifier = Modifier.testTag("build_apk_menu_item")
+                            )
+                            if (lastCompiledApk != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Export Compiled APK",
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Download,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        onToggleOverflowMenu(false)
+                                        onExportApk()
+                                    },
+                                    modifier = Modifier.testTag("export_apk_to_storage_menu_item")
+                                )
+                            }
                         }
                     }
                 },
@@ -471,6 +449,19 @@ fun MainTopBar(
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 )
             )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
         }
     }
+}
+
+@Composable
+private fun MenuSectionHeader(label: String) {
+    Text(
+        text = label.uppercase(),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.8.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+    )
 }

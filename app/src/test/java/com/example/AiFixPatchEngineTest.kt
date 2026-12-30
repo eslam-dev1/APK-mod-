@@ -177,4 +177,78 @@ class AiFixPatchEngineTest {
         assertEquals("512 B", com.example.apkgod.data.AiProgressCalculator.formatBytes(512))
         assertEquals("2.0 KB", com.example.apkgod.data.AiProgressCalculator.formatBytes(2048))
     }
+
+    @Test
+    fun `buildDiagnosticsFixPrompt includes full target file past 4500 chars`() {
+        val longBody = buildString {
+            appendLine("package com.example.scicalc")
+            repeat(460) { idx ->
+                appendLine("fun helper$idx() = $idx // filler line to push target well past 4500 chars")
+            }
+            appendLine("val brokenLine = \"TARGET_MARKER_LINE_462\"")
+        }
+        val files = linkedMapOf("app/src/main/java/com/example/scicalc/MainActivity.kt" to longBody)
+        val diags = listOf(
+            CodeDiagnostic(
+                id = "d1",
+                filePath = "app/src/main/java/com/example/scicalc/MainActivity.kt",
+                lineNumber = 462,
+                severity = DiagnosticSeverity.ERROR,
+                source = DiagnosticSource.STATIC,
+                code = "KT_MISMATCHED_BRACKET",
+                message = "Mismatched '}'; expected match for '(' from line 451."
+            )
+        )
+        val prompt = AiFixPatchEngine.buildDiagnosticsFixPrompt(diags, files, ProjectTargetType.NATIVE_ANDROID)
+        assertTrue(prompt.contains("TARGET_MARKER_LINE_462"))
+    }
+
+    @Test
+    fun `parseAiFixResponse handles trailing commas, whitespace drift in patches, and rejects truncated JSON`() {
+        val currentFiles = linkedMapOf(
+            "MainActivity.kt" to "package com.demo\nclass MainActivity {\n    fun calc() = 1 + 2\n}"
+        )
+        val trailingCommaAndDrift = """
+            {
+              "rootCause": "Wrong constant",
+              "summary": "Changed 1 + 2 to 2 + 2",
+              "patches": [
+                {
+                  "path": "MainActivity.kt",
+                  "search": "  fun calc() = 1 + 2",
+                  "replace": "    fun calc() = 2 + 2",
+                },
+              ],
+            }
+        """.trimIndent()
+        val proposal = AiFixPatchEngine.parseAiFixResponse(
+            proposalId = 4L,
+            rawResponse = trailingCommaAndDrift,
+            currentFiles = currentFiles,
+            title = "Fix",
+            targetLabel = "MainActivity.kt:3",
+            modelUsed = "test",
+            durationMs = 200L
+        )
+        assertNotNull(proposal)
+        assertTrue(proposal!!.fullMergedFiles["MainActivity.kt"]!!.contains("fun calc() = 2 + 2"))
+
+        val truncatedFix = """
+            {
+              "rootCause": "Cut off",
+              "files": [
+                {"path": "MainActivity.kt", "content": "package com.demo\nclass MainActivity {
+        """.trimIndent()
+        assertNull(
+            AiFixPatchEngine.parseAiFixResponse(
+                proposalId = 5L,
+                rawResponse = truncatedFix,
+                currentFiles = currentFiles,
+                title = "Fix",
+                targetLabel = "MainActivity.kt:1",
+                modelUsed = "test",
+                durationMs = 200L
+            )
+        )
+    }
 }

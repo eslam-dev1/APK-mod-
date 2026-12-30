@@ -7,8 +7,31 @@ import kotlinx.serialization.json.jsonPrimitive
 data class ExtractedProjectPayload(
     val files: Map<String, String>,
     val summary: String?,
+    val suggestions: List<String>,
+    val isTruncated: Boolean = false
+)
+
+data class PartialJsonMetadata(
+    val looksLikeProjectJson: Boolean,
+    val summary: String?,
     val suggestions: List<String>
 )
+
+data class StreamingFileProgress(
+    val path: String,
+    val lineCount: Int,
+    val isComplete: Boolean
+)
+
+data class StreamingBuildProgress(
+    val summary: String? = null,
+    val files: List<StreamingFileProgress> = emptyList(),
+    val activeFilePath: String? = null,
+    val activeLineCount: Int = 0,
+    val stageLabel: String = "Thinking..."
+) {
+    val completedCount: Int get() = files.count { it.isComplete }
+}
 
 object ProjectFileExtractor {
 
@@ -31,7 +54,7 @@ object ProjectFileExtractor {
     private val ANY_CODE_FENCE_REGEX = Regex("```([a-zA-Z0-9_-]*)\\s*\\r?\\n([\\s\\S]*?)```")
 
     private val NEW_APP_REQUEST_REGEX = Regex(
-        """\b(build|create|generate|make|design|develop|scaffold|write)\s+(?:me\s+|us\s+)?(?:a|an|new|brand\s+new|another|complete|full|simple|modern|custom|native|fresh)\b""",
+        """\b(build|create|generate|make|design|develop|scaffold|write)\s+(?:me\s+|us\s+)?(?:a|an|new|brand\s+new|another|complete|full|simple|modern|custom|native|fresh)\b|\b(?:build|create|generate|make|scaffold|write)\s+(?:[a-z0-9-]+\s+){0,3}(?:app|application|website|webpage|game|calculator|dashboard|tracker|timer|converter|planner|chat|studio|clone|tool)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -57,6 +80,16 @@ object ProjectFileExtractor {
             Regex("""\b(this|current|existing|above|previous|the\s+app|notepad|counter)\b""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(clean)
         return asksForNew && !mentionsEditExisting
+    }
+
+    fun isEditExistingRequest(userPrompt: String): Boolean {
+        val clean = userPrompt.trim()
+        if (clean.isEmpty()) return false
+        val explicitlyStartsFresh = Regex(
+            """\b(from\s+scratch|brand\s+new|new\s+app|new\s+project|different\s+app|instead\s+of|start\s+over)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(clean)
+        return !explicitlyStartsFresh && EDIT_EXISTING_REQUEST_REGEX.containsMatchIn(clean)
     }
 
     fun inferProjectTargetType(
@@ -101,8 +134,14 @@ object ProjectFileExtractor {
             return extractedFiles
         }
         val currentIsNative = ApkBuilder.isNativeAndroidProject(currentFiles)
-        val extractedHasWebEntry = extractedFiles.keys.any {
-            it.equals("index.html", ignoreCase = true)
+        val extractedHasWebEntry = extractedFiles.keys.any { raw ->
+            val clean = raw.trimStart('/')
+            (!clean.contains("/assets/", ignoreCase = true) && (
+                clean.equals("index.html", ignoreCase = true) ||
+                    clean.endsWith("/index.html", ignoreCase = true)
+                )) ||
+                clean.endsWith(".tsx", ignoreCase = true) ||
+                clean.endsWith(".jsx", ignoreCase = true)
         }
         val extractedHasNativeEntry = extractedFiles.keys.any {
             it.endsWith("MainActivity.kt", ignoreCase = true) ||
@@ -113,7 +152,6 @@ object ProjectFileExtractor {
         val targetSwitched = (currentIsNative && extractedHasWebEntry && !extractedIsNative) ||
             (!currentIsNative && extractedHasNativeEntry)
         val isCompleteProject = targetSwitched ||
-            (!currentIsNative && extractedHasWebEntry) ||
             (currentIsNative && extractedHasNativeEntry && extractedFiles.size >= 3)
 
         if (isCompleteProject) {
@@ -121,6 +159,9 @@ object ProjectFileExtractor {
         }
 
         val merged = LinkedHashMap<String, String>(currentFiles)
+        val singleMainActivityUpdate = extractedFiles.keys.count {
+            it.equals("MainActivity.kt", ignoreCase = true) || it.endsWith("/MainActivity.kt", ignoreCase = true)
+        } == 1
         extractedFiles.forEach { (path, content) ->
             // Skip auto-synthesized placeholder scaffolds when merging a partial edit into an existing native app,
             // while always preserving explicit user/AI edits to real manifest, strings, or Gradle files.
@@ -145,6 +186,17 @@ object ProjectFileExtractor {
                 val existingKey = merged.keys.firstOrNull { it.equals(path, ignoreCase = true) }
                 if (existingKey != null && existingKey != path) {
                     merged.remove(existingKey)
+                }
+                if (singleMainActivityUpdate &&
+                    (path.equals("MainActivity.kt", ignoreCase = true) || path.endsWith("/MainActivity.kt", ignoreCase = true))
+                ) {
+                    merged.keys
+                        .filter {
+                            !it.equals(path, ignoreCase = true) &&
+                                (it.equals("MainActivity.kt", ignoreCase = true) || it.endsWith("/MainActivity.kt", ignoreCase = true))
+                        }
+                        .toList()
+                        .forEach { merged.remove(it) }
                 }
                 merged[path] = content
             }
@@ -206,6 +258,9 @@ object ProjectFileExtractor {
         // 4. Unlabeled fenced Kotlin / Android XML / Gradle code blocks
         extractFromUnlabeledAndroidFences(clean, preferNativeAndroid)?.let { return it }
 
+        // 4b. Unlabeled fenced Web (HTML / CSS / JS / TSX / JSX) code blocks
+        extractFromUnlabeledWebFences(clean)?.let { return it }
+
         // 5. Fallback HTML block
         val htmlBlock = extractHtmlBlock(clean)
         if (!htmlBlock.isNullOrBlank()) {
@@ -236,20 +291,49 @@ object ProjectFileExtractor {
 
     private fun extractFromJson(clean: String): ExtractedProjectPayload? {
         val jsonCandidate = extractJsonObject(clean)
-        if (jsonCandidate.isBlank()) return null
-
-        val attempts = listOf(jsonCandidate, sanitizeUnescapedJsonControlChars(jsonCandidate))
+        val attempts = buildList {
+            if (jsonCandidate.isNotBlank()) {
+                add(jsonCandidate)
+                add(sanitizeUnescapedJsonControlChars(jsonCandidate))
+                add(stripTrailingCommas(sanitizeUnescapedJsonControlChars(jsonCandidate)))
+            }
+        }.distinct()
         for (candidate in attempts) {
             val parsed = runCatching {
                 val root = AppJson.parseToJsonElement(candidate) as? JsonObject ?: return@runCatching null
-                val filesArray = root["files"] as? JsonArray ?: return@runCatching null
                 val map = linkedMapOf<String, String>()
-                filesArray.forEach { el ->
-                    val item = el as? JsonObject ?: return@forEach
-                    val path = item.optCleanString("path").trim().trimStart('/')
-                    if (path.isNotEmpty() && item.containsKey("content")) {
-                        map[path] = item.optCleanString("content")
+                val filesElement = root["files"]
+                when (filesElement) {
+                    is JsonArray -> {
+                        filesElement.forEach { el ->
+                            val item = el as? JsonObject ?: return@forEach
+                            val path = item.optCleanString("path").trim().trimStart('/')
+                            if (path.isNotEmpty() && item.containsKey("content")) {
+                                map[path] = item.optCleanString("content")
+                            }
+                        }
                     }
+                    is JsonObject -> {
+                        filesElement.forEach { (rawKey, rawVal) ->
+                            val path = rawKey.trim().trimStart('/')
+                            if (path.isNotEmpty()) {
+                                when (rawVal) {
+                                    is JsonObject -> {
+                                        if (rawVal.containsKey("content")) {
+                                            map[path] = rawVal.optCleanString("content")
+                                        }
+                                    }
+                                    else -> {
+                                        val content = runCatching { rawVal.jsonPrimitive.content }.getOrNull()
+                                        if (content != null) {
+                                            map[path] = content
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> return@runCatching null
                 }
                 if (map.isEmpty()) return@runCatching null
                 val explicitSummary = root["summary"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
@@ -261,12 +345,472 @@ object ProjectFileExtractor {
                 ExtractedProjectPayload(
                     files = map,
                     summary = explicitSummary,
-                    suggestions = suggestionsList
+                    suggestions = suggestionsList,
+                    isTruncated = false
                 )
             }.getOrNull()
             if (parsed != null) return parsed
         }
+        return extractPartialFilesFromJson(clean)
+    }
+
+    internal fun extractPartialMetadata(raw: String): PartialJsonMetadata {
+        val stripped = stripJsonFencePrefix(raw)
+        val startsLikeJson = stripped.startsWith("{") ||
+            Regex("""\{\s*"(?:summary|suggestions|files)"\s*:""").containsMatchIn(stripped)
+        val hasFilesKey = Regex(""""files"\s*:\s*\[""").containsMatchIn(stripped)
+        if (!startsLikeJson || !hasFilesKey) {
+            return PartialJsonMetadata(
+                looksLikeProjectJson = false,
+                summary = null,
+                suggestions = emptyList()
+            )
+        }
+        val summary = readTopLevelJsonStringField(stripped, "summary")?.trim()?.takeIf { it.isNotBlank() }
+        val suggestions = readTopLevelJsonStringArray(stripped, "suggestions")
+        return PartialJsonMetadata(
+            looksLikeProjectJson = true,
+            summary = summary,
+            suggestions = suggestions
+        )
+    }
+
+    fun extractStreamingProgress(raw: String): StreamingBuildProgress {
+        if (raw.isBlank()) {
+            return StreamingBuildProgress(stageLabel = "Connecting to AI...")
+        }
+        val stripped = stripJsonFencePrefix(raw)
+        val looksLikeJson = stripped.startsWith("{") ||
+            Regex("""\{\s*"(?:summary|suggestions|files)"\s*:""").containsMatchIn(stripped)
+        if (looksLikeJson) {
+            return extractStreamingJsonProgress(stripped)
+        }
+        return extractStreamingFenceProgress(raw)
+    }
+
+    private fun extractStreamingJsonProgress(stripped: String): StreamingBuildProgress {
+        val summary = (readTopLevelJsonStringField(stripped, "summary")
+            ?: readPartialTopLevelJsonStringField(stripped, "summary"))
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        val filesList = mutableListOf<StreamingFileProgress>()
+        val seenPaths = linkedSetOf<String>()
+        var activePath: String? = null
+        var activeLines = 0
+        var sawFilesArrayClose = false
+
+        val filesMatch = Regex(""""files"\s*:\s*\[""").find(stripped)
+        if (filesMatch != null) {
+            var i = filesMatch.range.last + 1
+            while (i < stripped.length) {
+                i = skipJsonWhitespaceAndCommas(stripped, i)
+                if (i >= stripped.length) break
+                if (stripped[i] == ']') {
+                    sawFilesArrayClose = true
+                    break
+                }
+                if (stripped[i] != '{') break
+
+                val parsedObj = readFileEntryObject(stripped, i)
+                if (parsedObj == null) {
+                    val tail = stripped.substring(i)
+                    val partialPath = (readTopLevelJsonStringField(tail, "path")
+                        ?: readPartialTopLevelJsonStringField(tail, "path"))
+                        ?.trim()
+                        ?.trimStart('/')
+                        ?.takeIf { it.isNotBlank() }
+                    val partialContent = readTopLevelJsonStringField(tail, "content")
+                        ?: readPartialTopLevelJsonStringField(tail, "content")
+                    if (partialPath != null) {
+                        val lines = if (partialContent.isNullOrEmpty()) 0 else countLines(partialContent)
+                        activePath = partialPath
+                        activeLines = lines
+                        if (seenPaths.add(partialPath)) {
+                            filesList.add(
+                                StreamingFileProgress(
+                                    path = partialPath,
+                                    lineCount = lines,
+                                    isComplete = false
+                                )
+                            )
+                        }
+                    }
+                    break
+                }
+
+                val (nextIndex, path, content) = parsedObj
+                val cleanPath = path?.trim()?.trimStart('/')
+                if (!cleanPath.isNullOrBlank() && content != null && seenPaths.add(cleanPath)) {
+                    filesList.add(
+                        StreamingFileProgress(
+                            path = cleanPath,
+                            lineCount = countLines(content),
+                            isComplete = true
+                        )
+                    )
+                }
+                i = nextIndex
+            }
+        }
+
+        val stage = when {
+            sawFilesArrayClose -> "Finalizing project"
+            activePath != null -> "Writing ${activePath.substringAfterLast('/')}"
+            filesList.isNotEmpty() -> "Writing project files"
+            !summary.isNullOrBlank() -> "Planning architecture"
+            else -> "Drafting response"
+        }
+        return StreamingBuildProgress(
+            summary = summary,
+            files = filesList,
+            activeFilePath = activePath,
+            activeLineCount = activeLines,
+            stageLabel = stage
+        )
+    }
+
+    private fun extractStreamingFenceProgress(raw: String): StreamingBuildProgress {
+        val clean = raw.trim()
+        val filesList = mutableListOf<StreamingFileProgress>()
+        val seenPaths = linkedSetOf<String>()
+        var lastConsumedEnd = 0
+
+        FILE_FENCE_REGEX.findAll(clean).forEach { match ->
+            val path = match.groupValues[1].trim().trimStart('/')
+            val body = match.groupValues[2].trimEnd()
+            if (path.isNotBlank() && seenPaths.add(path)) {
+                filesList.add(StreamingFileProgress(path = path, lineCount = countLines(body), isComplete = true))
+            }
+            if (match.range.last + 1 > lastConsumedEnd) {
+                lastConsumedEnd = match.range.last + 1
+            }
+        }
+
+        LABELED_CODE_BLOCK_REGEX.findAll(clean).forEach { match ->
+            val path = match.groupValues[1].trim().trimStart('/')
+            val body = match.groupValues[2].trimEnd()
+            if (path.isNotBlank() && seenPaths.add(path)) {
+                filesList.add(StreamingFileProgress(path = path, lineCount = countLines(body), isComplete = true))
+            }
+            if (match.range.last + 1 > lastConsumedEnd) {
+                lastConsumedEnd = match.range.last + 1
+            }
+        }
+
+        var activePath: String? = null
+        var activeLines = 0
+        val tail = clean.substring(lastConsumedEnd.coerceIn(0, clean.length))
+        val openFileFence = Regex("""```file:([^\r\n]+)\r?\n([\s\S]*)$""").find(tail)
+        if (openFileFence != null && !openFileFence.groupValues[2].contains("```")) {
+            val path = openFileFence.groupValues[1].trim().trimStart('/')
+            val body = openFileFence.groupValues[2]
+            if (path.isNotBlank() && seenPaths.add(path)) {
+                activePath = path
+                activeLines = if (body.isEmpty()) 0 else countLines(body)
+                filesList.add(StreamingFileProgress(path = path, lineCount = activeLines, isComplete = false))
+            }
+        }
+
+        val summary = clean.substringBefore("```").trim()
+            .takeIf { it.isNotBlank() && !it.startsWith("{") }
+            ?.take(280)
+        val stage = when {
+            activePath != null -> "Writing ${activePath.substringAfterLast('/')}"
+            filesList.isNotEmpty() -> "Writing project files"
+            !summary.isNullOrBlank() -> "Planning solution"
+            else -> "Thinking..."
+        }
+        return StreamingBuildProgress(
+            summary = summary,
+            files = filesList,
+            activeFilePath = activePath,
+            activeLineCount = activeLines,
+            stageLabel = stage
+        )
+    }
+
+    private fun countLines(text: String): Int =
+        if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+
+    private fun readPartialTopLevelJsonStringField(src: String, fieldName: String): String? {
+        val match = Regex(""""$fieldName"\s*:\s*"""").find(src) ?: return null
+        val quoteStart = match.range.last
+        return readPartialJsonString(src, quoteStart)
+    }
+
+    private fun readPartialJsonString(src: String, startQuoteIdx: Int): String? {
+        if (startQuoteIdx >= src.length || src[startQuoteIdx] != '"') return null
+        val sb = StringBuilder()
+        var i = startQuoteIdx + 1
+        while (i < src.length) {
+            val ch = src[i]
+            if (ch == '\\') {
+                if (i + 1 >= src.length) break
+                when (val next = src[i + 1]) {
+                    '"' -> sb.append('"')
+                    '\\' -> sb.append('\\')
+                    '/' -> sb.append('/')
+                    'b' -> sb.append('\b')
+                    'f' -> sb.append('\u000C')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    'u' -> {
+                        if (i + 5 >= src.length) break
+                        val code = src.substring(i + 2, i + 6).toIntOrNull(16)
+                        if (code != null) sb.append(code.toChar())
+                        i += 4
+                    }
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else if (ch == '"') {
+                return sb.toString()
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun extractPartialFilesFromJson(raw: String): ExtractedProjectPayload? {
+        val stripped = stripJsonFencePrefix(raw)
+        val filesMatch = Regex(""""files"\s*:\s*\[""").find(stripped) ?: return null
+        val filesStart = filesMatch.range.last + 1
+        val map = linkedMapOf<String, String>()
+        var i = filesStart
+        var sawIncompleteEntry = false
+        var sawFilesArrayClose = false
+
+        while (i < stripped.length) {
+            i = skipJsonWhitespaceAndCommas(stripped, i)
+            if (i >= stripped.length) {
+                sawIncompleteEntry = true
+                break
+            }
+            if (stripped[i] == ']') {
+                sawFilesArrayClose = true
+                break
+            }
+            if (stripped[i] != '{') {
+                sawIncompleteEntry = true
+                break
+            }
+            val parsedObj = readFileEntryObject(stripped, i)
+            if (parsedObj == null) {
+                sawIncompleteEntry = true
+                break
+            }
+            val (nextIndex, path, content) = parsedObj
+            val cleanPath = path?.trim()?.trimStart('/')
+            if (!cleanPath.isNullOrBlank() && content != null) {
+                map[cleanPath] = content
+            }
+            i = nextIndex
+        }
+
+        if (map.isEmpty()) return null
+        val summary = readTopLevelJsonStringField(stripped, "summary")?.trim()?.takeIf { it.isNotBlank() }
+        val suggestions = readTopLevelJsonStringArray(stripped, "suggestions")
+        val truncated = sawIncompleteEntry || !sawFilesArrayClose || !stripped.trimEnd().endsWith("}")
+        return ExtractedProjectPayload(
+            files = map,
+            summary = summary,
+            suggestions = suggestions,
+            isTruncated = truncated
+        )
+    }
+
+    private fun stripJsonFencePrefix(raw: String): String {
+        val trimmed = raw.trim()
+        val withoutOpenFence = if (trimmed.startsWith("```json", ignoreCase = true)) {
+            trimmed.substring(7).trimStart()
+        } else if (trimmed.startsWith("```")) {
+            trimmed.substring(3).trimStart()
+        } else {
+            trimmed
+        }
+        return if (withoutOpenFence.endsWith("```")) {
+            withoutOpenFence.dropLast(3).trimEnd()
+        } else {
+            withoutOpenFence
+        }
+    }
+
+    private fun readFileEntryObject(src: String, openBraceIdx: Int): Triple<Int, String?, String?>? {
+        var i = openBraceIdx + 1
+        var path: String? = null
+        var content: String? = null
+        while (i < src.length) {
+            i = skipJsonWhitespaceAndCommas(src, i)
+            if (i >= src.length) return null
+            if (src[i] == '}') {
+                return Triple(i + 1, path, content)
+            }
+            if (src[i] != '"') return null
+            val keyRes = readJsonString(src, i) ?: return null
+            val key = keyRes.first
+            i = skipJsonWhitespace(src, keyRes.second)
+            if (i >= src.length || src[i] != ':') return null
+            i = skipJsonWhitespace(src, i + 1)
+            if (i >= src.length) return null
+            if (src[i] == '"') {
+                val valRes = readJsonString(src, i) ?: return null
+                when (key) {
+                    "path" -> path = valRes.first
+                    "content" -> content = valRes.first
+                }
+                i = valRes.second
+            } else {
+                val skipIdx = skipJsonScalarOrNested(src, i) ?: return null
+                i = skipIdx
+            }
+        }
         return null
+    }
+
+    private fun readTopLevelJsonStringField(src: String, fieldName: String): String? {
+        val match = Regex(""""$fieldName"\s*:\s*"""").find(src) ?: return null
+        val quoteStart = match.range.last
+        return readJsonString(src, quoteStart)?.first
+    }
+
+    private fun readTopLevelJsonStringArray(src: String, fieldName: String): List<String> {
+        val match = Regex(""""$fieldName"\s*:\s*\[""").find(src) ?: return emptyList()
+        var i = match.range.last + 1
+        val result = mutableListOf<String>()
+        while (i < src.length) {
+            i = skipJsonWhitespaceAndCommas(src, i)
+            if (i >= src.length || src[i] == ']') break
+            if (src[i] != '"') break
+            val itemRes = readJsonString(src, i) ?: break
+            val clean = itemRes.first.trim()
+            if (clean.isNotEmpty()) result.add(clean)
+            i = itemRes.second
+        }
+        return result
+    }
+
+    private fun readJsonString(src: String, startQuoteIdx: Int): Pair<String, Int>? {
+        if (startQuoteIdx >= src.length || src[startQuoteIdx] != '"') return null
+        val sb = StringBuilder()
+        var i = startQuoteIdx + 1
+        while (i < src.length) {
+            val ch = src[i]
+            if (ch == '\\') {
+                if (i + 1 >= src.length) return null
+                val next = src[i + 1]
+                when (next) {
+                    '"' -> sb.append('"')
+                    '\\' -> sb.append('\\')
+                    '/' -> sb.append('/')
+                    'b' -> sb.append('\b')
+                    'f' -> sb.append('\u000C')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    'u' -> {
+                        if (i + 5 >= src.length) return null
+                        val hex = src.substring(i + 2, i + 6)
+                        val code = hex.toIntOrNull(16)
+                        if (code != null) {
+                            sb.append(code.toChar())
+                            i += 4
+                        } else {
+                            sb.append("\\u").append(hex)
+                            i += 4
+                        }
+                    }
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else if (ch == '"') {
+                return sb.toString() to (i + 1)
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return null
+    }
+
+    private fun skipJsonWhitespace(src: String, start: Int): Int {
+        var i = start
+        while (i < src.length && src[i].isWhitespace()) i++
+        return i
+    }
+
+    private fun skipJsonWhitespaceAndCommas(src: String, start: Int): Int {
+        var i = start
+        while (i < src.length && (src[i].isWhitespace() || src[i] == ',')) i++
+        return i
+    }
+
+    private fun skipJsonScalarOrNested(src: String, start: Int): Int? {
+        var i = start
+        val first = src[i]
+        if (first == '{' || first == '[') {
+            var depth = 0
+            var inStr = false
+            var escaped = false
+            while (i < src.length) {
+                val c = src[i]
+                if (inStr) {
+                    if (escaped) escaped = false
+                    else if (c == '\\') escaped = true
+                    else if (c == '"') inStr = false
+                } else {
+                    when (c) {
+                        '"' -> inStr = true
+                        '{', '[' -> depth++
+                        '}', ']' -> {
+                            depth--
+                            if (depth == 0) return i + 1
+                        }
+                    }
+                }
+                i++
+            }
+            return null
+        }
+        while (i < src.length && src[i] != ',' && src[i] != '}' && src[i] != ']' && !src[i].isWhitespace()) {
+            i++
+        }
+        return i
+    }
+
+    private fun stripTrailingCommas(input: String): String {
+        val sb = StringBuilder(input.length)
+        var inString = false
+        var escaped = false
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (inString) {
+                sb.append(ch)
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') inString = false
+            } else {
+                if (ch == '"') {
+                    inString = true
+                    sb.append(ch)
+                } else if (ch == ',') {
+                    val nextIdx = skipJsonWhitespace(input, i + 1)
+                    if (nextIdx < input.length && (input[nextIdx] == '}' || input[nextIdx] == ']')) {
+                        // Drop trailing comma before closing bracket/brace
+                    } else {
+                        sb.append(ch)
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            i++
+        }
+        return sb.toString()
     }
 
     private fun extractFromUnlabeledAndroidFences(
@@ -351,6 +895,80 @@ object ProjectFileExtractor {
                 it.endsWith("AndroidManifest.xml", ignoreCase = true)
         }
         if (!hasNativeFiles) return null
+
+        val proseBeforeFence = clean.substringBefore("```").trim().takeIf { it.isNotBlank() && it.length <= 600 }
+        return ExtractedProjectPayload(
+            files = map,
+            summary = proseBeforeFence,
+            suggestions = emptyList()
+        )
+    }
+
+    private fun extractFromUnlabeledWebFences(clean: String): ExtractedProjectPayload? {
+        val blocks = ANY_CODE_FENCE_REGEX.findAll(clean).toList()
+        if (blocks.isEmpty()) return null
+
+        val map = linkedMapOf<String, String>()
+        var extraHtml = 2
+        var extraCss = 2
+        var extraJs = 2
+        var extraTsx = 2
+
+        blocks.forEach { match ->
+            val lang = match.groupValues[1].trim().lowercase()
+            val body = match.groupValues[2].trim()
+            if (body.isBlank()) return@forEach
+
+            val firstLinePath = body.lineSequence().firstOrNull()?.let { firstLine ->
+                Regex("""^(?://|/\*|<!--)\s*([A-Za-z0-9_./-]+\.(?:html?|css|mjs|js|tsx|jsx|ts|json|svg))""")
+                    .find(firstLine.trim())
+                    ?.groupValues?.getOrNull(1)
+            }
+            if (!firstLinePath.isNullOrBlank()) {
+                val normalized = firstLinePath.trimStart('/')
+                if (!map.containsKey(normalized)) {
+                    map[normalized] = body
+                }
+                return@forEach
+            }
+
+            val targetPath = when {
+                lang in setOf("html", "htm") ||
+                    body.contains("<!DOCTYPE html", ignoreCase = true) ||
+                    body.contains("<html", ignoreCase = true) -> {
+                    if (!map.containsKey("index.html")) "index.html" else "page${extraHtml++}.html"
+                }
+                lang == "css" -> {
+                    if (!map.containsKey("style.css")) "style.css" else "style${extraCss++}.css"
+                }
+                lang in setOf("js", "javascript", "mjs") -> {
+                    if (!map.containsKey("script.js")) "script.js" else "script${extraJs++}.js"
+                }
+                lang in setOf("tsx", "jsx") -> {
+                    if (!map.containsKey("src/App.$lang")) "src/App.$lang" else "src/Component${extraTsx++}.$lang"
+                }
+                lang == "json" && body.contains("\"dependencies\"") -> {
+                    if (!map.containsKey("package.json")) "package.json" else null
+                }
+                else -> null
+            }
+
+            if (targetPath != null && !map.containsKey(targetPath)) {
+                map[targetPath] = body
+            }
+        }
+
+        val hasWebFiles = map.keys.any { path ->
+            val lower = path.lowercase()
+            lower.endsWith(".html") ||
+                lower.endsWith(".htm") ||
+                lower.endsWith(".css") ||
+                lower.endsWith(".js") ||
+                lower.endsWith(".mjs") ||
+                lower.endsWith(".tsx") ||
+                lower.endsWith(".jsx")
+        }
+        if (!hasWebFiles) return null
 
         val proseBeforeFence = clean.substringBefore("```").trim().takeIf { it.isNotBlank() && it.length <= 600 }
         return ExtractedProjectPayload(

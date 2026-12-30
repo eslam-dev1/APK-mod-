@@ -1,5 +1,6 @@
 package com.example.apkgod.data
 
+import com.example.apkgod.viewmodel.ApkBuildLogLine
 import com.example.apkgod.viewmodel.ApkBuildUiState
 import com.example.apkgod.viewmodel.ConsoleLogLevel
 import java.text.SimpleDateFormat
@@ -39,6 +40,17 @@ data class GradleTaskRecord(
     val detail: String? = null
 )
 
+data class GradleTaskLogSection(
+    val id: String,
+    val stepNumber: Int,
+    val title: String,
+    val status: GradleTaskStatus,
+    val lines: List<GradleClassifiedLine>,
+    val errorCount: Int,
+    val warningCount: Int,
+    val durationMs: Long?
+)
+
 data class GradleDependencyEvent(
     val key: String,
     val coordinate: String,
@@ -73,6 +85,7 @@ data class GradleClassifiedLine(
 
 data class GradleBuildSnapshot(
     val tasks: List<GradleTaskRecord> = emptyList(),
+    val taskSections: List<GradleTaskLogSection> = emptyList(),
     val dependencies: List<GradleDependencyEvent> = emptyList(),
     val declaredDependencies: List<String> = emptyList(),
     val errors: List<GradleIssueRecord> = emptyList(),
@@ -108,7 +121,20 @@ object GradleLogParserEngine {
     private val DECLARED_DEP_REGEX = Regex("""(?:implementation|api|compileOnly|runtimeOnly|testImplementation|androidTestImplementation|ksp|kapt)\s*\(?\s*["']([a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+(?::[^"']+)?)["']""")
     private val TIME_FORMATTER = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
+    private val NON_BUILD_TAGS = setOf("AI", "AI_PARSE", "AI_FIX", "AI_CHAT", "PREVIEW")
+    private val SOURCE_FILE_EXT_REGEX = Regex(
+        """\.(?:kt|kts|java|xml|gradle|properties|toml|html|css|js|mjs|ts|tsx|jsx|json|pro)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun looksLikeSourceFilePath(source: String?): Boolean {
+        val clean = source?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        return clean.contains('/') || SOURCE_FILE_EXT_REGEX.containsMatchIn(clean)
+    }
+
     private fun isBuildRelevant(entry: TerminalLogEntry): Boolean {
+        if (entry.tag.uppercase(Locale.US) in NON_BUILD_TAGS) return false
         if (entry.type == TerminalLogType.BUILD || entry.type == TerminalLogType.ERROR) return true
         val msg = entry.message
         return entry.tag.equals("BUILD", ignoreCase = true) ||
@@ -279,8 +305,10 @@ object GradleLogParserEngine {
                 )
                 lastTaskKey = taskName
             } else if (trimmed.contains("passed successfully", ignoreCase = true) && lastTaskKey != null) {
-                taskMap[lastTaskKey]?.let {
-                    taskMap[lastTaskKey!!] = it.copy(status = GradleTaskStatus.COMPLETED, detail = trimmed)
+                lastTaskKey?.let { key ->
+                    taskMap[key]?.let {
+                        taskMap[key] = it.copy(status = GradleTaskStatus.COMPLETED, detail = trimmed)
+                    }
                 }
             } else if (trimmed.contains("Execution failed for task", ignoreCase = true)) {
                 val failedTask = Regex("""'(:[A-Za-z0-9_.:-]+)'""").find(trimmed)?.groupValues?.getOrNull(1)
@@ -292,9 +320,11 @@ object GradleLogParserEngine {
                         timestamp = entry.timestamp,
                         detail = trimmed
                     )
-                } else if (lastTaskKey != null) {
-                    taskMap[lastTaskKey]?.let {
-                        taskMap[lastTaskKey!!] = it.copy(status = GradleTaskStatus.FAILED, detail = trimmed)
+                } else {
+                    lastTaskKey?.let { key ->
+                        taskMap[key]?.let {
+                            taskMap[key] = it.copy(status = GradleTaskStatus.FAILED, detail = trimmed)
+                        }
                     }
                 }
             } else if (trimmed.startsWith("BUILD SUCCESSFUL", ignoreCase = true)) {
@@ -412,7 +442,7 @@ object GradleLogParserEngine {
                         GradleIssueRecord(
                             id = "${entry.id}:$dedupeKey",
                             severity = DiagnosticSeverity.ERROR,
-                            filePath = entry.source?.takeIf { it.contains('.') },
+                            filePath = entry.source?.takeIf { looksLikeSourceFilePath(it) },
                             lineNumber = entry.lineNumber,
                             columnNumber = 0,
                             message = trimmed,
@@ -428,7 +458,7 @@ object GradleLogParserEngine {
                         GradleIssueRecord(
                             id = "${entry.id}:$dedupeKey",
                             severity = DiagnosticSeverity.WARNING,
-                            filePath = entry.source?.takeIf { it.contains('.') },
+                            filePath = entry.source?.takeIf { looksLikeSourceFilePath(it) },
                             lineNumber = entry.lineNumber,
                             columnNumber = 0,
                             message = trimmed,
@@ -465,8 +495,15 @@ object GradleLogParserEngine {
         val buildProgress = (activeBuildState as? ApkBuildUiState.BuildingRemote)?.progress
         val elapsedSeconds = (activeBuildState as? ApkBuildUiState.BuildingRemote)?.elapsedSeconds
 
+        val taskSections = buildTaskSectionsFromClassified(
+            lines = classified,
+            isBuildRunning = isRunning,
+            hasBuildFailed = buildOutcome?.contains("FAILED", ignoreCase = true) == true || errors.isNotEmpty()
+        )
+
         return GradleBuildSnapshot(
             tasks = taskMap.values.toList(),
+            taskSections = taskSections,
             dependencies = depMap.values.toList(),
             declaredDependencies = extractDeclaredDependencies(projectFiles),
             errors = errors,
@@ -478,6 +515,149 @@ object GradleLogParserEngine {
             elapsedSeconds = elapsedSeconds,
             buildOutcome = buildOutcome
         )
+    }
+
+    fun buildTaskSectionsFromApkLogs(
+        logs: List<ApkBuildLogLine>,
+        isBuildRunning: Boolean = false,
+        isError: Boolean = false
+    ): List<GradleTaskLogSection> {
+        val classified = logs.map { line ->
+            val category = classifyLine(
+                message = line.text,
+                level = line.level,
+                isError = line.level == ConsoleLogLevel.ERROR
+            )
+            GradleClassifiedLine(
+                entryId = line.id,
+                timestamp = line.timestamp,
+                category = category,
+                level = line.level,
+                tag = "GRADLE",
+                message = line.text,
+                source = null,
+                lineNumber = 0
+            )
+        }
+        return buildTaskSectionsFromClassified(
+            lines = classified,
+            isBuildRunning = isBuildRunning,
+            hasBuildFailed = isError
+        )
+    }
+
+    fun buildTaskSectionsFromClassified(
+        lines: List<GradleClassifiedLine>,
+        isBuildRunning: Boolean = false,
+        hasBuildFailed: Boolean = false
+    ): List<GradleTaskLogSection> {
+        if (lines.isEmpty()) return emptyList()
+
+        data class MutableSection(
+            val id: String,
+            val stepNumber: Int,
+            val title: String,
+            var status: GradleTaskStatus,
+            val lines: MutableList<GradleClassifiedLine> = mutableListOf(),
+            var errorCount: Int = 0,
+            var warningCount: Int = 0
+        )
+
+        val sections = mutableListOf<MutableSection>()
+        var current: MutableSection? = null
+
+        lines.forEach { line ->
+            val trimmed = line.message.trim()
+            val taskMatch = TASK_REGEX.find(trimmed)
+            if (taskMatch != null) {
+                current?.let { prev ->
+                    if (prev.status == GradleTaskStatus.RUNNING) {
+                        prev.status = GradleTaskStatus.COMPLETED
+                    }
+                }
+                val taskName = taskMatch.groupValues[1]
+                val flag = taskMatch.groupValues[2].uppercase(Locale.US)
+                val status = when (flag) {
+                    "UP-TO-DATE" -> GradleTaskStatus.UP_TO_DATE
+                    "FROM-CACHE" -> GradleTaskStatus.FROM_CACHE
+                    "NO-SOURCE", "SKIPPED" -> GradleTaskStatus.SKIPPED
+                    "FAILED" -> GradleTaskStatus.FAILED
+                    else -> if (line.category == GradleLogCategory.ERROR) GradleTaskStatus.FAILED else GradleTaskStatus.RUNNING
+                }
+                val stepNo = sections.size + 1
+                current = MutableSection(
+                    id = "step_${stepNo}_$taskName",
+                    stepNumber = stepNo,
+                    title = taskName,
+                    status = status
+                ).also { sections.add(it) }
+            } else if (current == null) {
+                val stepNo = sections.size + 1
+                current = MutableSection(
+                    id = "step_${stepNo}_setup",
+                    stepNumber = stepNo,
+                    title = "Setup & Configuration",
+                    status = GradleTaskStatus.RUNNING
+                ).also { sections.add(it) }
+            }
+
+            val target = current!!
+            target.lines.add(line)
+            if (line.category == GradleLogCategory.ERROR) {
+                target.errorCount += 1
+            } else if (line.category == GradleLogCategory.WARNING) {
+                target.warningCount += 1
+            }
+
+            if (trimmed.contains("Execution failed for task", ignoreCase = true)) {
+                val failedTaskName = Regex("""'(:[A-Za-z0-9_.:-]+)'""").find(trimmed)?.groupValues?.getOrNull(1)
+                val matchSection = failedTaskName?.let { name -> sections.lastOrNull { it.title == name } }
+                (matchSection ?: target).status = GradleTaskStatus.FAILED
+            } else if (trimmed.startsWith("BUILD FAILED", ignoreCase = true)) {
+                if (target.status == GradleTaskStatus.RUNNING) {
+                    target.status = GradleTaskStatus.FAILED
+                }
+            } else if (trimmed.startsWith("BUILD SUCCESSFUL", ignoreCase = true)) {
+                if (target.status == GradleTaskStatus.RUNNING) {
+                    target.status = GradleTaskStatus.COMPLETED
+                }
+            }
+        }
+
+        if (!isBuildRunning) {
+            val closedStatus = if (hasBuildFailed) GradleTaskStatus.FAILED else GradleTaskStatus.COMPLETED
+            sections.forEachIndexed { index, sec ->
+                if (sec.status == GradleTaskStatus.RUNNING) {
+                    sec.status = if (index == sections.lastIndex && (hasBuildFailed || sec.errorCount > 0)) {
+                        closedStatus
+                    } else if (sec.errorCount > 0 && hasBuildFailed) {
+                        GradleTaskStatus.FAILED
+                    } else {
+                        GradleTaskStatus.COMPLETED
+                    }
+                }
+            }
+        }
+
+        return sections.map { sec ->
+            val firstTs = sec.lines.firstOrNull()?.timestamp ?: 0L
+            val lastTs = sec.lines.lastOrNull()?.timestamp ?: firstTs
+            val durationMs = if (sec.status != GradleTaskStatus.RUNNING && lastTs > firstTs) {
+                lastTs - firstTs
+            } else {
+                null
+            }
+            GradleTaskLogSection(
+                id = sec.id,
+                stepNumber = sec.stepNumber,
+                title = sec.title,
+                status = sec.status,
+                lines = sec.lines.toList(),
+                errorCount = sec.errorCount,
+                warningCount = sec.warningCount,
+                durationMs = durationMs
+            )
+        }
     }
 
     fun filterLines(

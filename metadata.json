@@ -1,6 +1,6 @@
 {
-  "name": "Remix Ai-Studio-",
-  "description": "Imported from GitHub",
+  "name": "Ai ApkBuild",
+  "description": "AI-assisted Android code editor, Jetpack Compose generator, live preview, terminal, and APK build studio.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

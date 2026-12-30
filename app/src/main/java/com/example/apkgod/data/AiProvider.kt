@@ -37,8 +37,7 @@ data class FailoverEvent(
     val previousModel: String,
     val newModel: String,
     val reason: String = "Model limit reached",
-    val provider: ProviderType,
-    val isSimulation: Boolean = false
+    val provider: ProviderType
 )
 
 fun Throwable.isModelNotFoundError(): Boolean {

@@ -42,15 +42,21 @@ class GeminiProvider(
         } ?: System.getenv("GEMINI_API_KEY") ?: ""
     }
 
+    internal fun resolveEffectiveMaxOutputTokens(): Int {
+        val lower = modelName.lowercase()
+        val supportsLargeOutput = lower.contains("gemini-2.5") ||
+            lower.contains("gemini-3") ||
+            lower.contains("2.5-") ||
+            lower.contains("3.")
+        return if (supportsLargeOutput) {
+            maxTokens.coerceAtLeast(32768).coerceAtMost(65536)
+        } else {
+            maxTokens.coerceAtLeast(1024)
+        }
+    }
+
     private fun buildRequestJson(prompt: String, history: List<Message>): JSONObject {
         val contentsArr = JSONArray()
-        if (!systemInstruction.isNullOrBlank()) {
-            val sysObj = JSONObject().apply {
-                put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", "System Instruction: $systemInstruction")))
-            }
-            contentsArr.put(sysObj)
-        }
 
         for (m in history) {
             val item = JSONObject().apply {
@@ -67,11 +73,20 @@ class GeminiProvider(
         contentsArr.put(userItem)
 
         return JSONObject().apply {
+            if (!systemInstruction.isNullOrBlank()) {
+                put(
+                    "system_instruction",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", systemInstruction))
+                    )
+                )
+            }
             put("contents", contentsArr)
             val configObj = JSONObject().apply {
                 put("temperature", temperature.toDouble())
                 put("topP", topP.toDouble())
-                put("maxOutputTokens", maxTokens)
+                put("maxOutputTokens", resolveEffectiveMaxOutputTokens())
             }
             put("generationConfig", configObj)
         }
@@ -124,11 +139,26 @@ class GeminiProvider(
                     throw IOException("Gemini API returned no candidates.")
                 }
                 val firstCandidate = candidates.getJSONObject(0)
+                val finishReason = firstCandidate.optString("finishReason").orEmpty()
+                if (finishReason.isNotBlank() && finishReason != "STOP") {
+                    Log.w(TAG, "Gemini ($modelName) finished with reason: $finishReason")
+                }
                 val contentObj = firstCandidate.optJSONObject("content")
                 val parts = contentObj?.optJSONArray("parts")
-                val text = parts?.optJSONObject(0)?.optString("text").orEmpty()
+                val text = buildString {
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            if (part.optBoolean("thought", false)) continue
+                            append(part.optString("text").orEmpty())
+                        }
+                    }
+                }
                 if (text.isBlank()) {
-                    throw IOException("Gemini returned empty text response.")
+                    throw IOException(
+                        if (finishReason.isNotBlank()) "Gemini returned empty text response (finishReason: $finishReason)."
+                        else "Gemini returned empty text response."
+                    )
                 }
                 val usageMeta = root.optJSONObject("usageMetadata")
                 val exactPrompt = usageMeta?.optInt("promptTokenCount", -1)?.takeIf { it >= 0 }
@@ -176,6 +206,7 @@ class GeminiProvider(
         val collected = StringBuilder()
         var exactPromptTokens: Int? = null
         var exactOutputTokens: Int? = null
+        var lastFinishReason = ""
 
         executeCancellableCall(client.newCall(request)) { response, _ ->
             if (!response.isSuccessful) {
@@ -202,11 +233,15 @@ class GeminiProvider(
                     usageMeta.optInt("candidatesTokenCount", -1).takeIf { it >= 0 }?.let { exactOutputTokens = it }
                 }
                 val candidates = chunkRoot.optJSONArray("candidates") ?: continue
-                val parts = candidates.optJSONObject(0)
-                    ?.optJSONObject("content")
+                val firstCandidate = candidates.optJSONObject(0) ?: continue
+                firstCandidate.optString("finishReason").takeIf { it.isNotBlank() }?.let { lastFinishReason = it }
+                val parts = firstCandidate
+                    .optJSONObject("content")
                     ?.optJSONArray("parts") ?: continue
                 for (i in 0 until parts.length()) {
-                    val chunkText = parts.optJSONObject(i)?.optString("text").orEmpty()
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    val chunkText = part.optString("text").orEmpty()
                     if (chunkText.isNotEmpty()) {
                         collected.append(chunkText)
                         streamedChars += chunkText.length
@@ -216,8 +251,15 @@ class GeminiProvider(
             }
         }
 
+        if (lastFinishReason.isNotBlank() && lastFinishReason != "STOP") {
+            Log.w(TAG, "Gemini stream ($modelName) finished with reason: $lastFinishReason (chars=$streamedChars)")
+        }
+
         if (streamedChars == 0) {
-            throw IOException("Gemini returned empty streamed response.")
+            throw IOException(
+                if (lastFinishReason.isNotBlank()) "Gemini returned empty streamed response (finishReason: $lastFinishReason)."
+                else "Gemini returned empty streamed response."
+            )
         }
 
         val latencyMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)

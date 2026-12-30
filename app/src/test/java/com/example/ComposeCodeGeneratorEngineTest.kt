@@ -116,5 +116,66 @@ class ComposeCodeGeneratorEngineTest {
         assertEquals("Screen UI", ComposeCodeGeneratorEngine.inferFileRole("app/src/main/java/com/x/ui/screens/HomeScreen.kt"))
         assertEquals("Manifest", ComposeCodeGeneratorEngine.inferFileRole("app/src/main/AndroidManifest.xml"))
         assertEquals("Gradle", ComposeCodeGeneratorEngine.inferFileRole("app/build.gradle.kts"))
+        assertEquals("Room Entity", ComposeCodeGeneratorEngine.inferFileRole("app/src/main/java/com/x/data/local/entity/TaskEntity.kt", "@Entity data class TaskEntity"))
+        assertEquals("Room DAO", ComposeCodeGeneratorEngine.inferFileRole("app/src/main/java/com/x/data/local/dao/TaskDao.kt", "@Dao interface TaskDao"))
+        assertEquals("Room Database", ComposeCodeGeneratorEngine.inferFileRole("app/src/main/java/com/x/data/local/TaskDatabase.kt", "@Database abstract class TaskDatabase"))
+        assertEquals("Repository", ComposeCodeGeneratorEngine.inferFileRole("app/src/main/java/com/x/data/local/repository/TaskRepository.kt"))
+        assertEquals("Room Schema", ComposeCodeGeneratorEngine.inferFileRole("app/schemas/com.x.TaskDatabase/1.json"))
+    }
+
+    @Test
+    fun buildUserPromptAndParseResponseWireRoomDatabaseWithKsp() {
+        val prompt = ComposeCodeGeneratorEngine.buildUserPrompt(
+            idea = "Build an offline habit tracker",
+            appName = "Streakly",
+            packageName = "com.example.streakly",
+            architecture = ComposeArchitectureStyle.MVVM,
+            features = setOf(ComposeFeatureModule.ROOM_DATABASE)
+        )
+        assertTrue(prompt.contains("Room Database + KSP"))
+        assertTrue(prompt.contains("HabitEntity"))
+        assertTrue(prompt.contains("NEVER KAPT"))
+
+        val aiJsonWithoutRoom = """
+            {
+              "appName": "Streakly",
+              "packageName": "com.example.streakly",
+              "summary": "Offline habit tracker.",
+              "files": [
+                {
+                  "path": "app/src/main/java/com/example/streakly/MainActivity.kt",
+                  "content": "package com.example.streakly\nclass MainActivity"
+                },
+                {
+                  "path": "build.gradle.kts",
+                  "content": "plugins {\n    id(\"com.android.application\") version \"8.7.3\" apply false\n}"
+                },
+                {
+                  "path": "app/build.gradle.kts",
+                  "content": "plugins {\n    id(\"com.android.application\")\n}\ndependencies {\n    implementation(\"androidx.compose.material3:material3\")\n}"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = ComposeCodeGeneratorEngine.parseResponse(
+            rawResponse = aiJsonWithoutRoom,
+            fallbackAppName = "Streakly",
+            fallbackPackageName = "com.example.streakly",
+            includeRoomDatabase = true,
+            ideaHint = "Build an offline habit tracker"
+        )
+        assertNotNull(result)
+        val structure = result!!
+        assertTrue(structure.files.any { it.role == "Room Database" })
+        assertTrue(structure.files.any { it.role == "Room Entity" })
+        assertTrue(structure.files.any { it.role == "Room DAO" })
+        assertTrue(structure.files.any { it.role == "Repository" })
+        assertTrue(structure.files.any { it.role == "Room Schema" })
+
+        val appGradle = structure.files.first { it.path == "app/build.gradle.kts" }.content
+        assertTrue(appGradle.contains("com.google.devtools.ksp"))
+        assertTrue(appGradle.contains("ksp(\"androidx.room:room-compiler:"))
+        assertTrue(structure.dependencies.any { it.contains("androidx.room:room-runtime") })
     }
 }

@@ -35,9 +35,115 @@ class CodeSyntaxHighlighter(
         val kind: LexTokenKind
     )
 
+    private data class CacheKey(
+        val filePath: String,
+        val isDark: Boolean,
+        val palette: SyntaxPalette,
+        val textHash: Int,
+        val textLength: Int,
+        val text: String
+    )
+
     companion object {
 
-        private const val MAX_HIGHLIGHT_CHARS = 40_000
+        @Volatile
+        private var maxHighlightChars: Int = 40_000
+
+        @Volatile
+        private var maxCacheEntries: Int = 8
+
+        private val cacheLock = Any()
+        private val highlightCache = object : LinkedHashMap<CacheKey, AnnotatedString>(12, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, AnnotatedString>?): Boolean {
+                return size > maxCacheEntries
+            }
+        }
+
+        fun configureMemoryLimits(maxChars: Int, cacheEntries: Int) {
+            maxHighlightChars = maxChars.coerceAtLeast(4_000)
+            val safeEntries = cacheEntries.coerceIn(1, 16)
+            synchronized(cacheLock) {
+                maxCacheEntries = safeEntries
+                while (highlightCache.size > safeEntries) {
+                    val it = highlightCache.entries.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+
+        fun clearCache() {
+            synchronized(cacheLock) {
+                highlightCache.clear()
+            }
+        }
+
+        // Precompiled regexes to avoid recompiling dozens of patterns on every keystroke/recomposition.
+        private val DOC_TAG_REGEX = Regex("@(param|return|throws|exception|see|since|author|deprecated|property|receiver|constructor)\\b")
+        private val KT_ANNOTATION_REGEX = Regex("@(?:[a-z]+:)?[A-Za-z_][A-Za-z0-9_]*")
+        private val KT_HEX_BIN_REGEX = Regex("\\b0(?:[xX][0-9a-fA-F_]+|[bB][01_]+)[uUlL]*\\b")
+        private val KT_NUMBER_UNIT_REGEX = Regex("\\b(\\d[\\d_]*(?:\\.[\\d_]+)?)(?:\\.(dp|sp|em)\\b)?")
+        private val KT_NUMBER_FALLBACK_REGEX = Regex("\\b\\d[\\d_]*(\\.[\\d_]+)?([eE][+-]?\\d+)?[fFlLuUdD]?\\b")
+        private val KT_NAMED_ARG_REGEX = Regex("([a-z_][A-Za-z0-9_]*)\\s*=[^=]")
+        private val IDENT_WORD_REGEX = Regex("\\b[A-Za-z_][A-Za-z0-9_]*\\b")
+        private val KT_FUNC_CALL_REGEX = Regex("\\b([a-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^>\\n]*>)?\\s*[\\(\\{])")
+        private val KT_PUNCTUATION_REGEX = Regex("[\\{\\}\\(\\)\\[\\]]|->|::|\\?\\.|\\?:")
+
+        private val JAVA_ANNOTATION_REGEX = Regex("@[A-Za-z_][A-Za-z0-9_]*")
+        private val JAVA_HEX_BIN_REGEX = Regex("\\b0(?:[xX][0-9a-fA-F_]+|[bB][01_]+)[lL]?\\b")
+        private val JAVA_NUMBER_REGEX = Regex("\\b\\d[\\d_]*(\\.[\\d_]+)?([eE][+-]?\\d+)?[fFlLdD]?\\b")
+        private val JAVA_METHOD_CALL_REGEX = Regex("\\b([a-z_][A-Za-z0-9_]*)(?=\\s*\\()")
+        private val JAVA_PUNCTUATION_REGEX = Regex("[\\{\\}\\(\\)\\[\\];]|->|::")
+
+        private val XML_COMMENT_REGEX = Regex("<!--[\\s\\S]*?-->")
+        private val XML_CDATA_REGEX = Regex("<!\\[CDATA\\[[\\s\\S]*?\\]\\]>")
+        private val XML_ENTITY_REGEX = Regex("&(?:#x[0-9a-fA-F]+|#\\d+|[a-zA-Z][a-zA-Z0-9_-]*);")
+        private val XML_PI_REGEX = Regex("^<\\?[a-zA-Z0-9._:-]+")
+        private val XML_DOC_REGEX = Regex("^<![A-Za-z0-9_-]+")
+        private val XML_TAG_NAME_REGEX = Regex("^(</?)([a-zA-Z0-9._:-]+)")
+        private val XML_ATTR_REGEX = Regex("(?:([a-zA-Z0-9_-]+):)?([a-zA-Z0-9._-]+)\\s*=\\s*(\"[^\"]*\"|'[^']*')")
+        private val XML_CLOSE_TAG_REGEX = Regex("[/?]?>$")
+
+        private val HTML_STYLE_BLOCK_REGEX = Regex("(?is)<style[^>]*>(.*?)</style>")
+        private val HTML_SCRIPT_BLOCK_REGEX = Regex("(?is)<script[^>]*>(.*?)</script>")
+        private val HTML_TAG_REGEX = Regex("</?[a-zA-Z0-9:-]+")
+        private val HTML_ATTR_REGEX = Regex("([a-zA-Z0-9:-]+)\\s*=\\s*(\"[^\"]*\"|'[^']*')")
+        private val HTML_CLOSE_REGEX = Regex("/?>")
+
+        private val CSS_COMMENT_REGEX = Regex("/\\*[\\s\\S]*?\\*/")
+        private val CSS_STRING_REGEX = Regex("\"[^\"]*\"|'[^']*'")
+        private val CSS_AT_RULE_REGEX = Regex("@[a-zA-Z-]+")
+        private val CSS_PROP_REGEX = Regex("(?<=^|[;{])\\s*([a-zA-Z0-9-]+)\\s*(?=:)")
+        private val CSS_HEX_COLOR_REGEX = Regex("#[0-9a-fA-F]{3,8}\\b")
+        private val CSS_NUMBER_REGEX = Regex("\\b\\d+(\\.\\d+)?(px|rem|em|%|vh|vw|s|ms|deg|fr)?\\b")
+
+        private val JS_LINE_COMMENT_REGEX = Regex("//[^\\n]*")
+        private val JS_STRING_REGEX = Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'|`([^`\\\\]|\\\\.)*`")
+        private val JS_KEYWORD_REGEX = Regex(
+            "\\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|" +
+                "default|new|class|extends|this|super|import|export|from|as|try|catch|finally|" +
+                "throw|typeof|instanceof|in|of|void|delete|async|await|yield)\\b"
+        )
+        private val JS_LITERAL_REGEX = Regex("\\b(true|false|null|undefined|NaN|Infinity)\\b")
+        private val JS_BUILTIN_REGEX = Regex(
+            "\\b(document|window|console|localStorage|sessionStorage|Math|JSON|" +
+                "Array|Object|Promise|String|Number|Boolean|Set|Map|setTimeout|setInterval|" +
+                "clearTimeout|clearInterval|addEventListener|removeEventListener|getElementById|querySelector|querySelectorAll)\\b"
+        )
+        private val JS_NUMBER_REGEX = Regex("\\b\\d+(\\.\\d+)?\\b")
+        private val JS_METHOD_CALL_REGEX = Regex("\\.([a-zA-Z0-9_$]+)(?=\\()")
+
+        private val JSON_STRING_REGEX = Regex("\"([^\"\\\\\\n]|\\\\.)*\"")
+        private val JSON_NUMBER_REGEX = Regex("\\b-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b")
+        private val JSON_LITERAL_REGEX = Regex("\\b(true|false|null)\\b")
+        private val JSON_PUNCTUATION_REGEX = Regex("[\\{\\}\\[\\]\\:,]")
+
+        private val PROPS_COMMENT_REGEX = Regex("#[^\\n]*|//[^\\n]*")
+        private val PROPS_KV_REGEX = Regex("(?m)^\\s*([A-Za-z0-9._-]+)\\s*([:=])\\s*(.*)$")
 
         private val KOTLIN_KEYWORDS = setOf(
             "package", "import", "class", "interface", "object", "data", "sealed", "enum",
@@ -100,10 +206,23 @@ class CodeSyntaxHighlighter(
             isDark: Boolean = true,
             palette: SyntaxPalette = if (isDark) DarkSyntaxPalette else LightSyntaxPalette
         ): AnnotatedString {
+            if (raw.isEmpty() || raw.length > maxHighlightChars) {
+                return AnnotatedString(raw)
+            }
+            val key = CacheKey(
+                filePath = filePath,
+                isDark = isDark,
+                palette = palette,
+                textHash = raw.hashCode(),
+                textLength = raw.length,
+                text = raw
+            )
+            synchronized(cacheLock) {
+                highlightCache[key]?.let { return it }
+            }
             val lowerPath = filePath.lowercase()
-            return buildAnnotatedString {
+            val built = buildAnnotatedString {
                 append(raw)
-                if (raw.isEmpty() || raw.length > MAX_HIGHLIGHT_CHARS) return@buildAnnotatedString
                 when {
                     lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") ->
                         highlightHtml(raw, this, palette)
@@ -127,12 +246,47 @@ class CodeSyntaxHighlighter(
                     else -> Unit
                 }
             }
+            synchronized(cacheLock) {
+                highlightCache[key] = built
+            }
+            return built
         }
 
         private fun isCoveredBy(ranges: List<IntRange>, start: Int, end: Int): Boolean {
             if (start >= end) return true
             val last = end - 1
-            return ranges.any { start in it || last in it }
+            for (i in ranges.indices) {
+                val range = ranges[i]
+                if (start in range || last in range) return true
+            }
+            return false
+        }
+
+        private fun scanNumericLiteralEnd(code: String, start: Int): Int {
+            val len = code.length
+            var i = start
+            while (i < len && (code[i].isDigit() || code[i] == '_')) i++
+            if (i < len && code[i] == '.' && i + 1 < len && (code[i + 1].isDigit() || code[i + 1] == '_')) {
+                i++
+                while (i < len && (code[i].isDigit() || code[i] == '_')) i++
+            }
+            if (i < len && (code[i] == 'e' || code[i] == 'E')) {
+                var exp = i + 1
+                if (exp < len && (code[exp] == '+' || code[exp] == '-')) exp++
+                if (exp < len && code[exp].isDigit()) {
+                    i = exp
+                    while (i < len && code[i].isDigit()) i++
+                }
+            }
+            if (i < len && code[i] in "fFlLuUdD") i++
+            return i
+        }
+
+        private fun isFollowedByColon(code: String, startIndex: Int): Boolean {
+            var i = startIndex
+            val len = code.length
+            while (i < len && code[i].isWhitespace()) i++
+            return i < len && code[i] == ':'
         }
 
         /**
@@ -259,7 +413,7 @@ class CodeSyntaxHighlighter(
             colors: SyntaxPalette
         ) {
             val slice = code.substring(commentRange.first, commentRange.last + 1)
-            Regex("@(param|return|throws|exception|see|since|author|deprecated|property|receiver|constructor)\\b")
+            DOC_TAG_REGEX
                 .findAll(slice)
                 .forEach { match ->
                     builder.addStyle(
@@ -385,7 +539,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Annotations (@Composable, @file:JvmName, @get:Rule)
-            Regex("@(?:[a-z]+:)?[A-Za-z_][A-Za-z0-9_]*").findAll(code).forEach { match ->
+            KT_ANNOTATION_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -399,7 +553,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Hex & binary numbers (0xFF38BDF8, 0b1010_0101)
-            Regex("\\b0(?:[xX][0-9a-fA-F_]+|[bB][01_]+)[uUlL]*\\b").findAll(code).forEach { match ->
+            KT_HEX_BIN_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -413,14 +567,12 @@ class CodeSyntaxHighlighter(
             }
 
             // Numeric literals (16, 12.5f, 1_000L, 1.2e4) and Compose .dp / .sp / .em units
-            Regex("\\b(\\d[\\d_]*(?:\\.[\\d_]+)?)(?:\\.(dp|sp|em)\\b)?").findAll(code).forEach { match ->
+            KT_NUMBER_UNIT_REGEX.findAll(code).forEach { match ->
                 val numGroup = match.groups[1] ?: return@forEach
                 val numStart = numGroup.range.first
                 val numEnd = numGroup.range.last + 1
                 if (!isCoveredBy(protectedRanges, numStart, numEnd)) {
-                    // Check full numeric token (including f/L/e suffixes)
-                    val fullNumMatch = Regex("^\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?\\d+)?[fFlLuUdD]?").find(code.substring(numStart))
-                    val actualEnd = if (fullNumMatch != null) numStart + fullNumMatch.range.last + 1 else numEnd
+                    val actualEnd = scanNumericLiteralEnd(code, numStart)
                     builder.addStyle(SpanStyle(color = colors.number), numStart, actualEnd)
                     protectedRanges += numStart until actualEnd
                 }
@@ -440,7 +592,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Remaining standalone numeric suffixes like 1e4f not matched above
-            Regex("\\b\\d[\\d_]*(\\.[\\d_]+)?([eE][+-]?\\d+)?[fFlLuUdD]?\\b").findAll(code).forEach { match ->
+            KT_NUMBER_FALLBACK_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -450,7 +602,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Named arguments in calls (e.g., text = msg, modifier = Modifier)
-            Regex("([a-z_][A-Za-z0-9_]*)\\s*=[^=]").findAll(code).forEach { match ->
+            KT_NAMED_ARG_REGEX.findAll(code).forEach { match ->
                 val nameGroup = match.groups[1] ?: return@forEach
                 val token = nameGroup.value
                 if (token in KOTLIN_KEYWORDS || (isGradleScript && token in GRADLE_BLOCKS)) return@forEach
@@ -466,7 +618,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Keywords, literals, Gradle DSL blocks, Compose UI types/hooks, UPPER_SNAKE constants, and PascalCase types
-            Regex("\\b[A-Za-z_][A-Za-z0-9_]*\\b").findAll(code).forEach { match ->
+            IDENT_WORD_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (isCoveredBy(protectedRanges, start, end)) return@forEach
@@ -527,7 +679,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Function declarations, calls, and trailing-lambda calls: foo( or clickable {
-            Regex("\\b([a-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^>\\n]*>)?\\s*[\\(\\{])").findAll(code).forEach { match ->
+            KT_FUNC_CALL_REGEX.findAll(code).forEach { match ->
                 val group = match.groups[1] ?: return@forEach
                 val token = group.value
                 if (token in KOTLIN_KEYWORDS || (isGradleScript && token in GRADLE_BLOCKS)) return@forEach
@@ -539,7 +691,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Structural punctuation & Kotlin operators
-            Regex("[\\{\\}\\(\\)\\[\\]]|->|::|\\?\\.|\\?:").findAll(code).forEach { match ->
+            KT_PUNCTUATION_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -589,7 +741,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Annotations (@Override, @NonNull, @SuppressWarnings)
-            Regex("@[A-Za-z_][A-Za-z0-9_]*").findAll(code).forEach { match ->
+            JAVA_ANNOTATION_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -603,7 +755,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Hex & binary numbers (0xFF00FF00, 0b1010)
-            Regex("\\b0(?:[xX][0-9a-fA-F_]+|[bB][01_]+)[lL]?\\b").findAll(code).forEach { match ->
+            JAVA_HEX_BIN_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -617,7 +769,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Numeric literals (16, 12.5f, 1_000L, 1.5e-3d)
-            Regex("\\b\\d[\\d_]*(\\.[\\d_]+)?([eE][+-]?\\d+)?[fFlLdD]?\\b").findAll(code).forEach { match ->
+            JAVA_NUMBER_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -627,7 +779,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Keywords, literals, UPPER_SNAKE constants, and PascalCase types
-            Regex("\\b[A-Za-z_][A-Za-z0-9_]*\\b").findAll(code).forEach { match ->
+            IDENT_WORD_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (isCoveredBy(protectedRanges, start, end)) return@forEach
@@ -667,7 +819,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Method declarations & calls: foo(
-            Regex("\\b([a-z_][A-Za-z0-9_]*)(?=\\s*\\()").findAll(code).forEach { match ->
+            JAVA_METHOD_CALL_REGEX.findAll(code).forEach { match ->
                 val group = match.groups[1] ?: return@forEach
                 val token = group.value
                 if (token in JAVA_KEYWORDS) return@forEach
@@ -679,7 +831,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Structural punctuation & Java operators
-            Regex("[\\{\\}\\(\\)\\[\\];]|->|::").findAll(code).forEach { match ->
+            JAVA_PUNCTUATION_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -696,7 +848,7 @@ class CodeSyntaxHighlighter(
             val protectedRanges = mutableListOf<IntRange>()
 
             // 1. XML Comments <!-- ... -->
-            Regex("<!--[\\s\\S]*?-->").findAll(code).forEach { match ->
+            XML_COMMENT_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 builder.addStyle(
@@ -708,7 +860,7 @@ class CodeSyntaxHighlighter(
             }
 
             // 2. CDATA blocks <![CDATA[ ... ]]>
-            Regex("<!\\[CDATA\\[[\\s\\S]*?\\]\\]>").findAll(code).forEach { match ->
+            XML_CDATA_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -757,7 +909,7 @@ class CodeSyntaxHighlighter(
             }
 
             // 4. XML character & entity references (&amp;, &lt;, &#10;, &#x1F600;) in body text
-            Regex("&(?:#x[0-9a-fA-F]+|#\\d+|[a-zA-Z][a-zA-Z0-9_-]*);").findAll(code).forEach { match ->
+            XML_ENTITY_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -781,7 +933,7 @@ class CodeSyntaxHighlighter(
             // Processing instruction <?xml ... ?> or <!DOCTYPE ...>
             when {
                 tagText.startsWith("<?") -> {
-                    val piMatch = Regex("^<\\?[a-zA-Z0-9._:-]+").find(tagText)
+                    val piMatch = XML_PI_REGEX.find(tagText)
                     if (piMatch != null) {
                         builder.addStyle(
                             SpanStyle(color = colors.keyword, fontWeight = FontWeight.SemiBold),
@@ -791,7 +943,7 @@ class CodeSyntaxHighlighter(
                     }
                 }
                 tagText.startsWith("<!") -> {
-                    val docMatch = Regex("^<![A-Za-z0-9_-]+").find(tagText)
+                    val docMatch = XML_DOC_REGEX.find(tagText)
                     if (docMatch != null) {
                         builder.addStyle(
                             SpanStyle(color = colors.keyword, fontWeight = FontWeight.SemiBold),
@@ -802,7 +954,7 @@ class CodeSyntaxHighlighter(
                 }
                 else -> {
                     // Standard opening/closing tag: </?tagName
-                    val nameMatch = Regex("^(</?)([a-zA-Z0-9._:-]+)").find(tagText)
+                    val nameMatch = XML_TAG_NAME_REGEX.find(tagText)
                     if (nameMatch != null) {
                         val bracket = nameMatch.groups[1]
                         val name = nameMatch.groups[2]
@@ -825,7 +977,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Attributes inside this tag: optional ns: + attrName = "value"
-            Regex("(?:([a-zA-Z0-9_-]+):)?([a-zA-Z0-9._-]+)\\s*=\\s*(\"[^\"]*\"|'[^']*')").findAll(tagText).forEach { match ->
+            XML_ATTR_REGEX.findAll(tagText).forEach { match ->
                 val nsGroup = match.groups[1]
                 val attrGroup = match.groups[2]
                 val valGroup = match.groups[3]
@@ -854,7 +1006,7 @@ class CodeSyntaxHighlighter(
             }
 
             // Closing tag bracket: >, />, or ?>
-            Regex("[/?]?>$").find(tagText)?.let { closeMatch ->
+            XML_CLOSE_TAG_REGEX.find(tagText)?.let { closeMatch ->
                 builder.addStyle(
                     SpanStyle(color = colors.punctuation),
                     offset + closeMatch.range.first,
@@ -868,9 +1020,8 @@ class CodeSyntaxHighlighter(
             builder: AnnotatedString.Builder,
             colors: SyntaxPalette
         ) {
-            val commentRegex = Regex("<!--[\\s\\S]*?-->")
             val commentRanges = mutableListOf<IntRange>()
-            commentRegex.findAll(code).forEach { match ->
+            XML_COMMENT_REGEX.findAll(code).forEach { match ->
                 builder.addStyle(
                     SpanStyle(color = colors.comment, fontStyle = FontStyle.Italic),
                     match.range.first,
@@ -879,26 +1030,23 @@ class CodeSyntaxHighlighter(
                 commentRanges.add(match.range)
             }
 
-            fun isCovered(start: Int, end: Int): Boolean =
-                commentRanges.any { start in it || (end - 1) in it }
+            fun isCovered(start: Int, end: Int): Boolean = isCoveredBy(commentRanges, start, end)
 
-            val styleBlockRegex = Regex("(?is)<style[^>]*>(.*?)</style>")
-            styleBlockRegex.findAll(code).forEach { match ->
+            HTML_STYLE_BLOCK_REGEX.findAll(code).forEach { match ->
                 val contentGroup = match.groups[1]
                 if (contentGroup != null && !isCovered(contentGroup.range.first, contentGroup.range.last + 1)) {
                     highlightCssSnippet(contentGroup.value, contentGroup.range.first, builder, colors)
                 }
             }
 
-            val scriptBlockRegex = Regex("(?is)<script[^>]*>(.*?)</script>")
-            scriptBlockRegex.findAll(code).forEach { match ->
+            HTML_SCRIPT_BLOCK_REGEX.findAll(code).forEach { match ->
                 val contentGroup = match.groups[1]
                 if (contentGroup != null && !isCovered(contentGroup.range.first, contentGroup.range.last + 1)) {
                     highlightJavascriptSnippet(contentGroup.value, contentGroup.range.first, builder, colors)
                 }
             }
 
-            Regex("</?[a-zA-Z0-9:-]+").findAll(code).forEach { match ->
+            HTML_TAG_REGEX.findAll(code).forEach { match ->
                 if (!isCovered(match.range.first, match.range.last + 1)) {
                     builder.addStyle(
                         SpanStyle(color = colors.tag, fontWeight = FontWeight.SemiBold),
@@ -908,7 +1056,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("([a-zA-Z0-9:-]+)\\s*=\\s*(\"[^\"]*\"|'[^']*')").findAll(code).forEach { match ->
+            HTML_ATTR_REGEX.findAll(code).forEach { match ->
                 if (!isCovered(match.range.first, match.range.last + 1)) {
                     val nameGroup = match.groups[1]
                     val valGroup = match.groups[2]
@@ -929,7 +1077,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("/?>").findAll(code).forEach { match ->
+            HTML_CLOSE_REGEX.findAll(code).forEach { match ->
                 if (!isCovered(match.range.first, match.range.last + 1)) {
                     builder.addStyle(
                         SpanStyle(color = colors.punctuation),
@@ -955,7 +1103,7 @@ class CodeSyntaxHighlighter(
             colors: SyntaxPalette
         ) {
             val commentRanges = mutableListOf<IntRange>()
-            Regex("/\\*[\\s\\S]*?\\*/").findAll(code).forEach { match ->
+            CSS_COMMENT_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 builder.addStyle(
@@ -966,10 +1114,9 @@ class CodeSyntaxHighlighter(
                 commentRanges.add(start until end)
             }
 
-            fun isCovered(start: Int, end: Int): Boolean =
-                commentRanges.any { start in it || (end - 1) in it }
+            fun isCovered(start: Int, end: Int): Boolean = isCoveredBy(commentRanges, start, end)
 
-            Regex("\"[^\"]*\"|'[^']*'").findAll(code).forEach { match ->
+            CSS_STRING_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -977,7 +1124,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("@[a-zA-Z-]+").findAll(code).forEach { match ->
+            CSS_AT_RULE_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -989,7 +1136,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("(?<=^|[;{])\\s*([a-zA-Z0-9-]+)\\s*(?=:)").findAll(code).forEach { match ->
+            CSS_PROP_REGEX.findAll(code).forEach { match ->
                 val group = match.groups[1]
                 if (group != null) {
                     val start = offset + group.range.first
@@ -1004,7 +1151,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("#[0-9a-fA-F]{3,8}\\b").findAll(code).forEach { match ->
+            CSS_HEX_COLOR_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -1012,7 +1159,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("\\b\\d+(\\.\\d+)?(px|rem|em|%|vh|vw|s|ms|deg|fr)?\\b").findAll(code).forEach { match ->
+            CSS_NUMBER_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -1036,7 +1183,7 @@ class CodeSyntaxHighlighter(
             colors: SyntaxPalette
         ) {
             val commentRanges = mutableListOf<IntRange>()
-            Regex("//[^\\n]*").findAll(code).forEach { match ->
+            JS_LINE_COMMENT_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 builder.addStyle(
@@ -1047,7 +1194,7 @@ class CodeSyntaxHighlighter(
                 commentRanges.add(start until end)
             }
 
-            Regex("/\\*[\\s\\S]*?\\*/").findAll(code).forEach { match ->
+            CSS_COMMENT_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 builder.addStyle(
@@ -1058,10 +1205,9 @@ class CodeSyntaxHighlighter(
                 commentRanges.add(start until end)
             }
 
-            fun isCovered(start: Int, end: Int): Boolean =
-                commentRanges.any { start in it || (end - 1) in it }
+            fun isCovered(start: Int, end: Int): Boolean = isCoveredBy(commentRanges, start, end)
 
-            Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'|`([^`\\\\]|\\\\.)*`").findAll(code).forEach { match ->
+            JS_STRING_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -1069,11 +1215,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex(
-                "\\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|" +
-                    "default|new|class|extends|this|super|import|export|from|as|try|catch|finally|" +
-                    "throw|typeof|instanceof|in|of|void|delete|async|await|yield)\\b"
-            ).findAll(code).forEach { match ->
+            JS_KEYWORD_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -1085,7 +1227,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("\\b(true|false|null|undefined|NaN|Infinity)\\b").findAll(code).forEach { match ->
+            JS_LITERAL_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -1093,11 +1235,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex(
-                "\\b(document|window|console|localStorage|sessionStorage|Math|JSON|" +
-                    "Array|Object|Promise|String|Number|Boolean|Set|Map|setTimeout|setInterval|" +
-                    "clearTimeout|clearInterval|addEventListener|removeEventListener|getElementById|querySelector|querySelectorAll)\\b"
-            ).findAll(code).forEach { match ->
+            JS_BUILTIN_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -1105,7 +1243,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("\\b\\d+(\\.\\d+)?\\b").findAll(code).forEach { match ->
+            JS_NUMBER_REGEX.findAll(code).forEach { match ->
                 val start = offset + match.range.first
                 val end = offset + match.range.last + 1
                 if (!isCovered(start, end)) {
@@ -1113,7 +1251,7 @@ class CodeSyntaxHighlighter(
                 }
             }
 
-            Regex("\\.([a-zA-Z0-9_$]+)(?=\\()").findAll(code).forEach { match ->
+            JS_METHOD_CALL_REGEX.findAll(code).forEach { match ->
                 val group = match.groups[1]
                 if (group != null) {
                     val start = offset + group.range.first
@@ -1133,11 +1271,10 @@ class CodeSyntaxHighlighter(
             val protectedRanges = mutableListOf<IntRange>()
 
             // 1. JSON Strings ("key" or "value")
-            Regex("\"([^\"\\\\\\n]|\\\\.)*\"").findAll(code).forEach { match ->
+            JSON_STRING_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
-                val remaining = code.substring(end).trimStart()
-                val isKey = remaining.startsWith(":")
+                val isKey = isFollowedByColon(code, end)
 
                 if (isKey) {
                     builder.addStyle(
@@ -1156,7 +1293,7 @@ class CodeSyntaxHighlighter(
             }
 
             // 2. Numbers
-            Regex("\\b-?\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b").findAll(code).forEach { match ->
+            JSON_NUMBER_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -1165,7 +1302,7 @@ class CodeSyntaxHighlighter(
             }
 
             // 3. Literals (true, false, null)
-            Regex("\\b(true|false|null)\\b").findAll(code).forEach { match ->
+            JSON_LITERAL_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -1178,7 +1315,7 @@ class CodeSyntaxHighlighter(
             }
 
             // 4. Structural punctuation
-            Regex("[\\{\\}\\[\\]\\:,]").findAll(code).forEach { match ->
+            JSON_PUNCTUATION_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 if (!isCoveredBy(protectedRanges, start, end)) {
@@ -1195,7 +1332,7 @@ class CodeSyntaxHighlighter(
             val protectedRanges = mutableListOf<IntRange>()
 
             // 1. Comments # ...
-            Regex("#[^\\n]*|//[^\\n]*").findAll(code).forEach { match ->
+            PROPS_COMMENT_REGEX.findAll(code).forEach { match ->
                 val start = match.range.first
                 val end = match.range.last + 1
                 builder.addStyle(
@@ -1207,7 +1344,7 @@ class CodeSyntaxHighlighter(
             }
 
             // 2. Key = Value lines
-            Regex("(?m)^\\s*([A-Za-z0-9._-]+)\\s*([:=])\\s*(.*)$").findAll(code).forEach { match ->
+            PROPS_KV_REGEX.findAll(code).forEach { match ->
                 val keyGroup = match.groups[1]
                 val eqGroup = match.groups[2]
                 val valGroup = match.groups[3]

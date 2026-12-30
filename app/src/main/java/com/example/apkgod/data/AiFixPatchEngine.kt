@@ -114,7 +114,17 @@ object AiFixPatchEngine {
     val FIX_SYSTEM_PROMPT: String = """
         You are an expert mobile IDE debugging & code-patching assistant for Kotlin, Jetpack Compose, Android XML/Gradle, HTML, CSS, and JavaScript.
         Analyze the supplied compilation diagnostics, console errors, terminal logs, and project files.
-        ALWAYS respond with a single valid JSON object matching:
+        ALWAYS respond with a single valid JSON object matching ONE of these shapes:
+        ```json
+        {
+          "rootCause": "Concise 1-2 sentence explanation of why the error happened.",
+          "summary": "Brief summary of the exact fix applied.",
+          "patches": [
+            {"path": "exact/relative/path.ext", "search": "exact existing snippet", "replace": "fixed snippet"}
+          ]
+        }
+        ```
+        OR (for small files or full rewrites):
         ```json
         {
           "rootCause": "Concise 1-2 sentence explanation of why the error happened.",
@@ -125,9 +135,9 @@ object AiFixPatchEngine {
         }
         ```
         Rules:
-        1. Only include files that actually need changes (or new helper files if strictly required).
-        2. Each file in "files" MUST contain the full, valid, ready-to-save source content for that file—never omit unchanged lines with "// ...".
-        3. Preserve existing package names, element IDs, and working features while resolving all reported errors cleanly.
+        1. Prefer targeted "patches" (exact unique search/replace snippets) for large files so fixes are concise and never truncate.
+        2. If you use "files", each entry MUST contain the complete, valid, ready-to-save source content—never omit lines with "// ...".
+        3. Only include files that actually need changes, and preserve existing package names, element IDs, and working features.
     """.trimIndent()
 
     fun buildDiagnosticsFixPrompt(
@@ -208,24 +218,47 @@ object AiFixPatchEngine {
         projectFiles: Map<String, String>
     ) {
         if (projectFiles.isEmpty()) return
-        val prioritized = mutableListOf<String>()
+        val maxTargetFileChars = 60_000
+        val maxSupportingFileChars = 16_000
+        val maxTotalContextChars = 120_000
+
+        val targetSet = LinkedHashSet<String>()
         targetPaths.forEach { hint ->
+            val cleanHint = hint.trim().substringBefore(':').trim()
+            if (cleanHint.isEmpty()) return@forEach
             projectFiles.keys.firstOrNull {
-                it.equals(hint, ignoreCase = true) || it.endsWith("/$hint", ignoreCase = true)
-            }?.let { match ->
-                if (match !in prioritized) prioritized.add(match)
-            }
+                it.equals(cleanHint, ignoreCase = true) ||
+                    it.endsWith("/$cleanHint", ignoreCase = true) ||
+                    it.startsWith(cleanHint.removeSuffix("..."), ignoreCase = true)
+            }?.let { match -> targetSet.add(match) }
         }
+        val prioritized = targetSet.toMutableList()
         projectFiles.keys.forEach { path ->
             if (prioritized.size < 6 && path !in prioritized) {
                 prioritized.add(path)
             }
         }
         appendLine("Project files:")
+        var remainingBudget = maxTotalContextChars
         prioritized.forEach { path ->
+            if (remainingBudget <= 0) return@forEach
+            val isTarget = path in targetSet
             val content = projectFiles[path].orEmpty()
-            appendLine("--- FILE: $path ---")
-            appendLine(content.take(4500))
+            val limit = min(if (isTarget) maxTargetFileChars else maxSupportingFileChars, remainingBudget)
+            if (content.length <= limit) {
+                appendLine("--- FILE: $path ---")
+                appendLine(content)
+                remainingBudget -= content.length
+            } else {
+                appendLine("--- FILE: $path ---")
+                appendLine("// [excerpt: ${content.length} chars; use \"patches\" search/replace to edit safely]")
+                val headLen = (limit * 0.45).toInt()
+                val tailLen = (limit * 0.45).toInt()
+                appendLine(content.take(headLen))
+                appendLine("\n// ... [middle omitted due to size; target line is near the excerpt below] ...\n")
+                appendLine(content.takeLast(tailLen))
+                remainingBudget = 0
+            }
         }
     }
 
@@ -244,48 +277,60 @@ object AiFixPatchEngine {
         val extractedUpdates = linkedMapOf<String, String>()
 
         if (jsonCandidate.isNotBlank()) {
-            runCatching {
-                val root = AppJson.parseToJsonElement(jsonCandidate) as? JsonObject ?: return@runCatching
-                parsedRootCause = root.optCleanString("rootCause").trim()
-                parsedSummary = root.optCleanString("summary").trim()
+            val sanitized = sanitizeUnescapedJsonControlChars(jsonCandidate)
+            val attempts = listOf(jsonCandidate, sanitized, stripTrailingCommas(sanitized)).distinct()
+            for (candidate in attempts) {
+                val parsedOk = runCatching {
+                    val root = AppJson.parseToJsonElement(candidate) as? JsonObject ?: return@runCatching false
+                    parsedRootCause = root.optCleanString("rootCause").trim()
+                    parsedSummary = root.optCleanString("summary").trim()
 
-                val filesArray = root["files"] as? JsonArray
-                filesArray?.forEach { el ->
-                    val item = el as? JsonObject ?: return@forEach
-                    val rawPath = item.optCleanString("path").trim().trimStart('/')
-                    if (rawPath.isNotEmpty() && item.containsKey("content")) {
-                        val resolvedPath = resolveTargetPath(rawPath, currentFiles)
-                        extractedUpdates[resolvedPath] = item.optCleanString("content")
-                    }
-                }
-
-                // Support targeted search/replace patches if returned alongside or instead of full files
-                val patchesArray = root["patches"] as? JsonArray
-                patchesArray?.forEach { el ->
-                    val item = el as? JsonObject ?: return@forEach
-                    val rawPath = item.optCleanString("path").trim().trimStart('/')
-                    val search = item.optCleanString("search")
-                    val replace = item.optCleanString("replace")
-                    if (rawPath.isNotEmpty() && search.isNotEmpty()) {
-                        val resolvedPath = resolveTargetPath(rawPath, currentFiles)
-                        val base = extractedUpdates[resolvedPath] ?: currentFiles[resolvedPath]
-                        if (base != null && base.contains(search)) {
-                            extractedUpdates[resolvedPath] = base.replaceFirst(search, replace)
+                    val filesArray = root["files"] as? JsonArray
+                    filesArray?.forEach { el ->
+                        val item = el as? JsonObject ?: return@forEach
+                        val rawPath = item.optCleanString("path").trim().trimStart('/')
+                        if (rawPath.isNotEmpty() && item.containsKey("content")) {
+                            val resolvedPath = resolveTargetPath(rawPath, currentFiles)
+                            extractedUpdates[resolvedPath] = item.optCleanString("content")
                         }
                     }
-                }
+
+                    // Support targeted search/replace patches if returned alongside or instead of full files
+                    val patchesArray = root["patches"] as? JsonArray
+                    patchesArray?.forEach { el ->
+                        val item = el as? JsonObject ?: return@forEach
+                        val rawPath = item.optCleanString("path").trim().trimStart('/')
+                        val search = item.optCleanString("search")
+                        val replace = item.optCleanString("replace")
+                        if (rawPath.isNotEmpty() && search.isNotEmpty()) {
+                            val resolvedPath = resolveTargetPath(rawPath, currentFiles)
+                            val base = extractedUpdates[resolvedPath] ?: currentFiles[resolvedPath]
+                            if (base != null) {
+                                applyTargetedPatch(base, search, replace)?.let { patched ->
+                                    extractedUpdates[resolvedPath] = patched
+                                }
+                            }
+                        }
+                    }
+                    true
+                }.getOrDefault(false)
+                if (parsedOk && extractedUpdates.isNotEmpty()) break
             }
         }
 
-        // Fallback: ```file:path ... ``` fenced blocks
+        // Fallback: ProjectFileExtractor (recovers complete files from JSON, ```file:path```, or labeled code fences)
+        // Skip truncated payloads so we never overwrite a working file with half a file.
         if (extractedUpdates.isEmpty()) {
-            val fileBlockRegex = Regex("```file:([^\\n\\r`]+)\\s*\\n([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
-            fileBlockRegex.findAll(rawResponse).forEach { match ->
-                val rawPath = match.groupValues[1].trim().trimStart('/')
-                val content = match.groupValues[2]
-                if (rawPath.isNotEmpty() && content.isNotBlank()) {
-                    val resolvedPath = resolveTargetPath(rawPath, currentFiles)
-                    extractedUpdates[resolvedPath] = content
+            val extracted = ProjectFileExtractor.extractDetailed(rawResponse)
+            if (extracted != null && !extracted.isTruncated) {
+                if (parsedSummary.isBlank() && !extracted.summary.isNullOrBlank()) {
+                    parsedSummary = extracted.summary
+                }
+                extracted.files.forEach { (rawPath, content) ->
+                    if (rawPath.isNotBlank() && content.isNotBlank()) {
+                        val resolvedPath = resolveTargetPath(rawPath, currentFiles)
+                        extractedUpdates[resolvedPath] = content
+                    }
                 }
             }
         }
@@ -451,6 +496,103 @@ object AiFixPatchEngine {
         return currentFiles.keys.firstOrNull {
             it.equals(sanitized, ignoreCase = true) || it.endsWith("/$sanitized", ignoreCase = true)
         } ?: sanitized
+    }
+
+    private fun applyTargetedPatch(base: String, search: String, replace: String): String? {
+        if (base.contains(search)) {
+            return base.replaceFirst(search, replace)
+        }
+        val normBase = base.replace("\r\n", "\n")
+        val normSearch = search.replace("\r\n", "\n")
+        val normReplace = replace.replace("\r\n", "\n")
+        if (normBase.contains(normSearch)) {
+            return normBase.replaceFirst(normSearch, normReplace)
+        }
+        // Safe unique trimmed-line block fallback for minor indentation/trailing-space drift
+        val baseLines = normBase.lines()
+        val searchLines = normSearch.lines().map { it.trim() }
+        if (searchLines.isEmpty() || searchLines.all { it.isEmpty() }) return null
+        val matchIndices = mutableListOf<Int>()
+        for (start in 0..(baseLines.size - searchLines.size)) {
+            var matched = true
+            for (k in searchLines.indices) {
+                if (baseLines[start + k].trim() != searchLines[k]) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) matchIndices.add(start)
+        }
+        if (matchIndices.size != 1) return null
+        val start = matchIndices.first()
+        val updated = buildList {
+            addAll(baseLines.subList(0, start))
+            addAll(normReplace.lines())
+            addAll(baseLines.subList(start + searchLines.size, baseLines.size))
+        }
+        return updated.joinToString("\n")
+    }
+
+    private fun sanitizeUnescapedJsonControlChars(input: String): String {
+        val sb = StringBuilder(input.length + 32)
+        var inString = false
+        var escaped = false
+        for (ch in input) {
+            if (!inString) {
+                if (ch == '"') inString = true
+                sb.append(ch)
+            } else {
+                if (escaped) {
+                    sb.append(ch)
+                    escaped = false
+                } else {
+                    when (ch) {
+                        '\\' -> {
+                            sb.append(ch)
+                            escaped = true
+                        }
+                        '"' -> {
+                            inString = false
+                            sb.append(ch)
+                        }
+                        '\n' -> sb.append("\\n")
+                        '\r' -> sb.append("\\r")
+                        '\t' -> sb.append("\\t")
+                        else -> sb.append(ch)
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun stripTrailingCommas(input: String): String {
+        val sb = StringBuilder(input.length)
+        var inString = false
+        var escaped = false
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (inString) {
+                sb.append(ch)
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') inString = false
+            } else if (ch == '"') {
+                inString = true
+                sb.append(ch)
+            } else if (ch == ',') {
+                var nextIdx = i + 1
+                while (nextIdx < input.length && input[nextIdx].isWhitespace()) nextIdx++
+                if (nextIdx >= input.length || (input[nextIdx] != '}' && input[nextIdx] != ']')) {
+                    sb.append(ch)
+                }
+            } else {
+                sb.append(ch)
+            }
+            i++
+        }
+        return sb.toString()
     }
 
     private fun extractJsonObject(raw: String): String {

@@ -16,16 +16,23 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -82,6 +89,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,7 +100,12 @@ import androidx.core.content.FileProvider
 import com.example.R
 import com.example.apkgod.data.ApkBuilder
 import com.example.apkgod.data.ApkVerificationResult
+import com.example.apkgod.data.BuildServerHealthResult
 import com.example.apkgod.data.ChatSession
+import com.example.apkgod.data.GradleLogCategory
+import com.example.apkgod.data.GradleLogParserEngine
+import com.example.apkgod.data.GradleTaskLogSection
+import com.example.apkgod.data.GradleTaskStatus
 import com.example.apkgod.data.ModelDiscoveryService
 import com.example.apkgod.data.ProviderType
 import com.example.apkgod.viewmodel.ApkBuildLogLine
@@ -102,6 +115,7 @@ import com.example.apkgod.viewmodel.ApkExportProgress
 import com.example.apkgod.viewmodel.ApkExportStage
 import com.example.apkgod.viewmodel.ConsoleLogLevel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -110,92 +124,33 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class PromptTemplate(
-    val title: String,
-    val prompt: String
-)
-
-val PROMPT_TEMPLATES: List<PromptTemplate> = listOf(
-    PromptTemplate(
-        title = "Landing Page",
-        prompt = "Build a sleek modern SaaS product landing page with a responsive hero section, feature cards, pricing toggle (monthly/annual), and an interactive newsletter signup form."
-    ),
-    PromptTemplate(
-        title = "Todo App",
-        prompt = "Build a clean mobile Todo App with categories, priority badges, add/complete/delete task actions, filter tabs (All, Active, Completed), and localStorage persistence."
-    ),
-    PromptTemplate(
-        title = "Calculator",
-        prompt = "Build a tactile dark-mode scientific & standard Calculator with expression history, keyboard/tap support, clear/backspace buttons, and smooth press animations."
-    ),
-    PromptTemplate(
-        title = "Quiz",
-        prompt = "Build an interactive 5-question tech trivia Quiz Game with a countdown timer, progress bar, animated answer feedback, score breakdown, and Play Again screen."
-    ),
-    PromptTemplate(
-        title = "Portfolio",
-        prompt = "Build a developer Portfolio site with an animated hero header, filterable project showcase cards, skill tags, and an interactive contact modal."
-    ),
-    PromptTemplate(
-        title = "Weather UI",
-        prompt = "Build a glassmorphism Weather dashboard UI with city search/presets, current conditions card, hourly forecast scroll strip, 5-day outlook, and Celsius/Fahrenheit toggle."
-    )
-)
-
-val ANDROID_PROMPT_TEMPLATES: List<PromptTemplate> = listOf(
-    PromptTemplate(
-        title = "Todo Compose",
-        prompt = "Build a Native Android Jetpack Compose Material 3 Todo app with categories, priority chips, add/complete/delete tasks, filter tabs, and ViewModel state."
-    ),
-    PromptTemplate(
-        title = "Calculator",
-        prompt = "Build a Native Android Kotlin + Jetpack Compose scientific & standard Calculator with Material 3 expressive buttons, expression history, and dark mode support."
-    ),
-    PromptTemplate(
-        title = "Notes App",
-        prompt = "Build a Native Android Jetpack Compose Notes app with pinned notes, color tags, search bar, grid/list layout toggle, and create/edit modal."
-    ),
-    PromptTemplate(
-        title = "Habit Tracker",
-        prompt = "Build a Native Android Jetpack Compose Habit Tracker with daily streak counters, animated circular progress rings, and weekly completion chips."
-    ),
-    PromptTemplate(
-        title = "Expense Log",
-        prompt = "Build a Native Android Jetpack Compose Expense Tracker with category breakdown cards, monthly budget progress bar, and quick add transaction sheet."
-    ),
-    PromptTemplate(
-        title = "Timer & Stopwatch",
-        prompt = "Build a Native Android Jetpack Compose Timer & Stopwatch with animated circular countdown, lap history LazyColumn, and haptic feedback."
-    )
-)
-
 @Composable
 fun SplashOverlay(
     visible: Boolean,
     onFinished: () -> Unit
 ) {
-    val scale = remember { Animatable(0.84f) }
+    val scale = remember { Animatable(0.88f) }
     val alpha = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        scale.animateTo(1f, animationSpec = tween(550, easing = FastOutSlowInEasing))
+        scale.animateTo(1f, animationSpec = tween(500, easing = FastOutSlowInEasing))
     }
     LaunchedEffect(Unit) {
-        alpha.animateTo(1f, animationSpec = tween(450))
-        delay(650L)
+        alpha.animateTo(1f, animationSpec = tween(420))
+        delay(550L)
         onFinished()
     }
 
     AnimatedVisibility(
         visible = visible,
-        exit = fadeOut(animationSpec = tween(350))
+        exit = fadeOut(animationSpec = tween(320))
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color(0xFF0F1115), Color(0xFF1A1D24), Color(0xFF23262F))
+                        colors = listOf(Color(0xFF0E1013), Color(0xFF16191F))
                     )
                 )
                 .testTag("splash_overlay"),
@@ -209,11 +164,10 @@ fun SplashOverlay(
                     .alpha(alpha.value)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = Color(0xFF1A1D24),
-                    border = BorderStroke(1.5.dp, Color(0xFFFFA726).copy(alpha = 0.55f)),
-                    shadowElevation = 12.dp,
-                    modifier = Modifier.size(104.dp)
+                    shape = RoundedCornerShape(26.dp),
+                    color = Color(0xFF16191F),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier.size(96.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_foreground),
@@ -225,17 +179,16 @@ fun SplashOverlay(
                 }
                 Text(
                     text = "Ai ApkBuild",
-                    color = Color(0xFFFFFFFF),
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.5.sp
+                    color = Color(0xFFF1F5F9),
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.2.sp
                 )
                 Text(
-                    text = "Native Jetpack Compose AI Studio",
-                    color = Color(0xFFFFA726),
+                    text = "Native Jetpack Compose Studio",
+                    color = Color(0xFF0EA5E9),
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.Monospace
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -249,7 +202,6 @@ fun EmptyProjectState(
     title: String,
     subtitle: String,
     onGoToChat: () -> Unit,
-    onLoadStarter: () -> Unit,
     onImportProject: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -264,7 +216,8 @@ fun EmptyProjectState(
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.size(if (adaptiveSpec.isCompactHeight) 56.dp else 72.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -280,7 +233,7 @@ fun EmptyProjectState(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 460.dp)
@@ -311,19 +264,12 @@ fun EmptyProjectState(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Start Building Free ->", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            OutlinedButton(
-                onClick = onLoadStarter,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("empty_load_starter_button")
-            ) {
-                Text("Load Starter", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Go to Build", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (onImportProject != null) {
                 OutlinedButton(
                     onClick = onImportProject,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("empty_import_zip_button")
@@ -350,7 +296,8 @@ fun ApkBuildDialog(
     exportProgress: ApkExportProgress? = null,
     onDismissExportProgress: () -> Unit = {},
     onPrepareZip: (appName: String, packageId: String) -> Unit,
-    onBuildRemoteApk: (appName: String, packageId: String, serverUrl: String) -> Unit,
+    onBuildRemoteApk: (appName: String, packageId: String, serverUrl: String, buildType: String) -> Unit,
+    onRunGitHubCloudBuild: ((appName: String, packageId: String, repo: String, branch: String, token: String) -> Unit)? = null,
     onCancelBuild: () -> Unit,
     onShareZip: (ByteArray) -> Unit,
     onDownloadApk: (apkBytes: ByteArray, appName: String, onSaved: (String) -> Unit) -> Unit,
@@ -366,16 +313,32 @@ fun ApkBuildDialog(
     if (state is ApkBuildUiState.Hidden) return
 
     val adaptiveSpec = LocalAdaptiveDisplaySpec.current
+    val coroutineScope = rememberCoroutineScope()
     var appName by remember { mutableStateOf("Ai ApkBuild App") }
     var packageId by remember { mutableStateOf("com.apkgod.webapp") }
     var serverUrl by remember { mutableStateOf("") }
+    var buildType by remember { mutableStateOf("debug") }
+    var isCheckingHealth by remember { mutableStateOf(false) }
+    var healthResult by remember { mutableStateOf<BuildServerHealthResult?>(null) }
+    var lastHealthResult by remember { mutableStateOf<BuildServerHealthResult?>(null) }
+    var showGitHubCloud by remember { mutableStateOf(false) }
+    var ghRepo by remember { mutableStateOf("") }
+    var ghBranch by remember { mutableStateOf("main") }
+    var ghToken by remember { mutableStateOf("") }
     var downloadedStatusNote by remember(state) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(healthResult) {
+        if (healthResult != null) {
+            lastHealthResult = healthResult
+        }
+    }
 
     LaunchedEffect(state) {
         if (state is ApkBuildUiState.ReadyToPrepare) {
             appName = state.defaultAppName
             packageId = state.defaultPackageId
             serverUrl = state.serverUrl
+            healthResult = null
         }
     }
 
@@ -412,30 +375,62 @@ fun ApkBuildDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = when (state) {
+                        val headerContainerColor by animateColorAsState(
+                            targetValue = when (state) {
                                 is ApkBuildUiState.Error -> MaterialTheme.colorScheme.errorContainer
                                 is ApkBuildUiState.BuiltApk, is ApkBuildUiState.PreparedZip -> Color(0xFF14532D).copy(alpha = 0.25f)
                                 else -> MaterialTheme.colorScheme.primaryContainer
                             },
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                            label = "apk_header_badge_bg"
+                        )
+                        val headerIconTint by animateColorAsState(
+                            targetValue = when (state) {
+                                is ApkBuildUiState.Error -> MaterialTheme.colorScheme.error
+                                is ApkBuildUiState.BuiltApk, is ApkBuildUiState.PreparedZip -> Color(0xFF22C55E)
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                            label = "apk_header_badge_tint"
+                        )
+                        val headerIconKey = when (state) {
+                            is ApkBuildUiState.Error -> 1
+                            is ApkBuildUiState.BuiltApk, is ApkBuildUiState.PreparedZip -> 2
+                            else -> 0
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = headerContainerColor,
                             modifier = Modifier.size(38.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = when (state) {
-                                        is ApkBuildUiState.Error -> Icons.Default.Error
-                                        is ApkBuildUiState.BuiltApk, is ApkBuildUiState.PreparedZip -> Icons.Default.CheckCircle
-                                        else -> Icons.Default.Android
+                                AnimatedContent(
+                                    targetState = headerIconKey,
+                                    transitionSpec = {
+                                        (fadeIn(tween(220)) + scaleIn(
+                                            initialScale = 0.65f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )) togetherWith (fadeOut(tween(150)) + scaleOut(
+                                            targetScale = 0.75f,
+                                            animationSpec = tween(150)
+                                        ))
                                     },
-                                    contentDescription = null,
-                                    tint = when (state) {
-                                        is ApkBuildUiState.Error -> MaterialTheme.colorScheme.error
-                                        is ApkBuildUiState.BuiltApk, is ApkBuildUiState.PreparedZip -> Color(0xFF22C55E)
-                                        else -> MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                    label = "apk_header_status_icon"
+                                ) { key ->
+                                    Icon(
+                                        imageVector = when (key) {
+                                            1 -> Icons.Default.Error
+                                            2 -> Icons.Default.CheckCircle
+                                            else -> Icons.Default.Android
+                                        },
+                                        contentDescription = null,
+                                        tint = headerIconTint,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -459,13 +454,22 @@ fun ApkBuildDialog(
                                 is ApkBuildUiState.Error -> "Build interrupted or failed"
                                 ApkBuildUiState.Hidden -> ""
                             }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            AnimatedContent(
+                                targetState = subtitle,
+                                transitionSpec = {
+                                    (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
+                                        (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
+                                },
+                                label = "apk_header_subtitle"
+                            ) { text ->
+                                Text(
+                                    text = text,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
@@ -515,9 +519,59 @@ fun ApkBuildDialog(
                                     .testTag("apk_package_id_input")
                             )
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Build Type:",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FilterChip(
+                                    selected = buildType == "debug",
+                                    onClick = { buildType = "debug" },
+                                    label = { Text("Debug") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("build_type_debug_chip")
+                                )
+                                FilterChip(
+                                    selected = buildType == "release",
+                                    onClick = { buildType = "release" },
+                                    label = { Text("Release") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("build_type_release_chip")
+                                )
+                            }
+
+                            AnimatedVisibility(
+                                visible = buildType == "release",
+                                enter = fadeIn(tween(220)) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
+                                exit = fadeOut(tween(160)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Signed release builds require KEYSTORE_PATH, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD environment variables configured on your build server. Passwords are never sent from this app.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = serverUrl,
-                                onValueChange = { serverUrl = it },
+                                onValueChange = {
+                                    serverUrl = it
+                                    healthResult = null
+                                },
                                 label = { Text("Remote / Termux Build Server URL (optional)") },
                                 placeholder = { Text("Optional: ${ApkBuilder.TERMUX_DEFAULT_BUILD_URL}") },
                                 singleLine = true,
@@ -526,29 +580,127 @@ fun ApkBuildDialog(
                                     .testTag("apk_server_url_input")
                             )
 
-                            FilterChip(
-                                selected = serverUrl.trim() == ApkBuilder.TERMUX_DEFAULT_BUILD_URL,
-                                onClick = {
-                                    serverUrl = if (serverUrl.trim() == ApkBuilder.TERMUX_DEFAULT_BUILD_URL) {
-                                        ""
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                FilterChip(
+                                    selected = serverUrl.trim() == ApkBuilder.TERMUX_DEFAULT_BUILD_URL,
+                                    onClick = {
+                                        healthResult = null
+                                        serverUrl = if (serverUrl.trim() == ApkBuilder.TERMUX_DEFAULT_BUILD_URL) {
+                                            ""
+                                        } else {
+                                            ApkBuilder.TERMUX_DEFAULT_BUILD_URL
+                                        }
+                                    },
+                                    label = { Text("Use Termux Local", fontSize = 12.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Terminal,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("apk_dialog_termux_preset_chip")
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val target = serverUrl.trim()
+                                        isCheckingHealth = true
+                                        healthResult = null
+                                        coroutineScope.launch {
+                                            healthResult = ApkBuilder.checkBuildServerHealth(target)
+                                            isCheckingHealth = false
+                                        }
+                                    },
+                                    enabled = !isCheckingHealth && serverUrl.isNotBlank(),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("test_build_server_button")
+                                ) {
+                                    if (isCheckingHealth) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     } else {
-                                        ApkBuilder.TERMUX_DEFAULT_BUILD_URL
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
-                                },
-                                label = { Text("Use Termux Local (127.0.0.1:8080)", fontSize = 12.sp) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Terminal,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("apk_dialog_termux_preset_chip")
-                            )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isCheckingHealth) "Checking..." else "Test Server", fontSize = 12.sp)
+                                }
+                            }
 
-                            if (state.isNativeAndroid && serverUrl.isBlank()) {
+                            AnimatedVisibility(
+                                visible = healthResult != null,
+                                enter = fadeIn(tween(220)) + expandVertically(tween(250, easing = FastOutSlowInEasing)),
+                                exit = fadeOut(tween(160)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
+                            ) {
+                                lastHealthResult?.let { health ->
+                                    val statusColor = if (health.reachable) Color(0xFF22C55E) else MaterialTheme.colorScheme.error
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = statusColor.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("build_server_health_status")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (health.reachable) Icons.Default.CheckCircle else Icons.Default.Error,
+                                                    contentDescription = null,
+                                                    tint = statusColor,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = if (health.reachable) "Server Reachable" else "Server Unreachable",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = statusColor
+                                                )
+                                            }
+                                            Text(
+                                                text = health.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            AnimatedVisibility(
+                                                visible = health.reachable && buildType == "release" && !health.releaseSigningReady,
+                                                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                                                exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+                                            ) {
+                                                Text(
+                                                    text = "Note: Release signing env vars are not set on this server yet.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = state.isNativeAndroid && serverUrl.isBlank(),
+                                enter = fadeIn(tween(220)) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
+                                exit = fadeOut(tween(160)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
+                            ) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
@@ -571,10 +723,101 @@ fun ApkBuildDialog(
                                                 .size(16.dp)
                                         )
                                         Text(
-                                            text = "Native Kotlin/Compose code needs the Termux Local Server (tap chip above) or Build ZIP -> GitHub Actions / Android Studio to compile into a standalone APK. Leaving the URL blank exports a container archive only.",
+                                            text = "Native Kotlin/Compose code needs the Termux Local Server (tap chip above), GitHub Actions Cloud Build below, or Export ZIP -> Android Studio to compile into a standalone APK.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onTertiaryContainer
                                         )
+                                    }
+                                }
+                            }
+
+                            if (onRunGitHubCloudBuild != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showGitHubCloud = !showGitHubCloud }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "GitHub Actions Cloud Build",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Icon(
+                                                imageVector = if (showGitHubCloud) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        AnimatedVisibility(visible = showGitHubCloud) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    text = "Pushes this Gradle project to your GitHub repo, runs .github/workflows/build-apk.yml, and downloads the compiled debug APK directly into the app. Your token stays in memory for this session only.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                OutlinedTextField(
+                                                    value = ghRepo,
+                                                    onValueChange = { ghRepo = it },
+                                                    label = { Text("Repository (owner/repo)") },
+                                                    placeholder = { Text("username/my-android-app") },
+                                                    singleLine = true,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("github_cloud_repo_input")
+                                                )
+                                                OutlinedTextField(
+                                                    value = ghBranch,
+                                                    onValueChange = { ghBranch = it },
+                                                    label = { Text("Branch") },
+                                                    placeholder = { Text("main") },
+                                                    singleLine = true,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("github_cloud_branch_input")
+                                                )
+                                                OutlinedTextField(
+                                                    value = ghToken,
+                                                    onValueChange = { ghToken = it },
+                                                    label = { Text("GitHub Token (repo + workflow)") },
+                                                    placeholder = { Text("Session-only, never stored") },
+                                                    singleLine = true,
+                                                    visualTransformation = PasswordVisualTransformation(),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("github_cloud_token_input")
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        onRunGitHubCloudBuild(appName, packageId, ghRepo, ghBranch, ghToken)
+                                                    },
+                                                    enabled = ghRepo.isNotBlank() && ghToken.isNotBlank(),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("run_github_cloud_build_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.UploadFile,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Run Cloud Build")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -596,7 +839,7 @@ fun ApkBuildDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Gradle Task Runner & Termux Server",
+                                            text = "Guided Termux Setup Checklist",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -610,7 +853,7 @@ fun ApkBuildDialog(
                                     AnimatedVisibility(visible = showServerGuide) {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text(
-                                                text = "The background Gradle Task Runner executes real sequential build tasks (:app:lintCheck, :app:generateProjectGraph, :app:assembleRelease, :app:validateSigningAndIntegrity) and produces a signed, verified .apk release artifact directly on this device.\n\n• Device Build: Leave server URL blank to build directly.\n• Termux Local Server: Run Termux setup/server.py on this phone (auto ARM64 aapt2 override) and target http://127.0.0.1:8080/build.\n• Cloud CI: Export ZIP to build automatically with GitHub Actions.",
+                                                text = "1. Copy and run the Termux setup script (installs OpenJDK 17, Gradle, Python, ARM64 aapt2, Android SDK).\n2. Save and run server.py (listens on http://127.0.0.1:8080/build).\n3. Optional Release Signing: export KEYSTORE_PATH, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD in Termux before launching server.py.\n4. Tap 'Use Termux Local' and 'Test Server' above to verify /health.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -673,6 +916,8 @@ fun ApkBuildDialog(
                             )
                             BuildLogOutputPanel(
                                 logs = state.logs,
+                                isBuildActive = true,
+                                isError = false,
                                 onCopyLogs = {
                                     clipboardManager.setText(AnnotatedString(state.logs.joinToString("\n") { it.text }))
                                     onCopyBuildLogs(state.logs.size)
@@ -699,6 +944,8 @@ fun ApkBuildDialog(
                             if (state.logs.isNotEmpty()) {
                                 BuildLogOutputPanel(
                                     logs = state.logs,
+                                    isBuildActive = false,
+                                    isError = false,
                                     onCopyLogs = {
                                         clipboardManager.setText(AnnotatedString(state.logs.joinToString("\n") { it.text }))
                                         onCopyBuildLogs(state.logs.size)
@@ -794,41 +1041,68 @@ fun ApkBuildDialog(
                                     val verification = remember(state.apkBytes, state.verification) {
                                         state.verification ?: ApkBuilder.verifyApkArchive(state.apkBytes)
                                     }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            .testTag("apk_verification_badge")
+                                    val verificationBadgeState = remember(state.apkBytes) {
+                                        MutableTransitionState(false).apply { targetState = true }
+                                    }
+                                    AnimatedVisibility(
+                                        visibleState = verificationBadgeState,
+                                        enter = fadeIn(tween(260)) + scaleIn(
+                                            initialScale = 0.92f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        ) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
+                                        exit = fadeOut(tween(160)) + shrinkVertically(tween(180))
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.VerifiedUser,
-                                            contentDescription = null,
-                                            tint = if (verification.isValid) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        val checksText = buildList {
-                                            if (verification.hasManifest) add("Manifest")
-                                            if (verification.hasDex) add("DEX")
-                                            if (verification.hasResources) add("Res")
-                                            add(if (verification.isSigned) "Signed" else "Unsigned")
-                                            if (verification.sha256Short.isNotBlank()) add("SHA ${verification.sha256Short}")
-                                        }.joinToString(" • ")
-                                        Text(
-                                            text = if (verification.isValid) "Verified APK • $checksText" else (verification.errorMessage ?: "Invalid APK"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (verification.isValid) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                .testTag("apk_verification_badge")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.VerifiedUser,
+                                                contentDescription = null,
+                                                tint = if (verification.isValid) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            val checksText = buildList {
+                                                if (verification.hasManifest) add("Manifest")
+                                                if (verification.hasDex) add("DEX")
+                                                if (verification.hasResources) add("Res")
+                                                add(if (verification.isSigned) "Signed" else "Unsigned")
+                                                if (verification.sha256Short.isNotBlank()) add("SHA ${verification.sha256Short}")
+                                            }.joinToString(" • ")
+                                            Text(
+                                                text = if (verification.isValid) "Verified APK • $checksText" else (verification.errorMessage ?: "Invalid APK"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (verification.isValid) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
 
                                     val isExportingApk = exportProgress?.isActive == true
-                                    AnimatedVisibility(visible = exportProgress != null) {
-                                        exportProgress?.let { activeProgress ->
+                                    var lastExportProgress by remember(state) { mutableStateOf(exportProgress) }
+                                    var lastDownloadedNote by remember(state) { mutableStateOf(downloadedStatusNote) }
+                                    LaunchedEffect(exportProgress) {
+                                        if (exportProgress != null) lastExportProgress = exportProgress
+                                    }
+                                    LaunchedEffect(downloadedStatusNote) {
+                                        if (downloadedStatusNote != null) lastDownloadedNote = downloadedStatusNote
+                                    }
+                                    AnimatedVisibility(
+                                        visible = exportProgress != null,
+                                        enter = fadeIn(tween(220)) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
+                                        exit = fadeOut(tween(170)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
+                                    ) {
+                                        lastExportProgress?.let { activeProgress ->
                                             ApkExportProgressCard(
                                                 progress = activeProgress,
                                                 onDismiss = onDismissExportProgress
@@ -836,7 +1110,17 @@ fun ApkBuildDialog(
                                         }
                                     }
 
-                                    AnimatedVisibility(visible = exportProgress == null && downloadedStatusNote != null) {
+                                    AnimatedVisibility(
+                                        visible = exportProgress == null && downloadedStatusNote != null,
+                                        enter = fadeIn(tween(240)) + scaleIn(
+                                            initialScale = 0.94f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        ) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
+                                        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.95f, animationSpec = tween(160)) + shrinkVertically(tween(190, easing = FastOutSlowInEasing))
+                                    ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -854,7 +1138,7 @@ fun ApkBuildDialog(
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Text(
-                                                text = downloadedStatusNote.orEmpty(),
+                                                text = lastDownloadedNote.orEmpty(),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = Color(0xFF22C55E),
                                                 maxLines = 2,
@@ -936,6 +1220,8 @@ fun ApkBuildDialog(
                             if (state.logs.isNotEmpty()) {
                                 BuildLogOutputPanel(
                                     logs = state.logs,
+                                    isBuildActive = false,
+                                    isError = false,
                                     onCopyLogs = {
                                         clipboardManager.setText(AnnotatedString(state.logs.joinToString("\n") { it.text }))
                                         onCopyBuildLogs(state.logs.size)
@@ -965,6 +1251,8 @@ fun ApkBuildDialog(
                             if (state.logs.isNotEmpty()) {
                                 BuildLogOutputPanel(
                                     logs = state.logs,
+                                    isBuildActive = false,
+                                    isError = true,
                                     onCopyLogs = {
                                         clipboardManager.setText(AnnotatedString(state.logs.joinToString("\n") { it.text }))
                                         onCopyBuildLogs(state.logs.size)
@@ -1003,7 +1291,7 @@ fun ApkBuildDialog(
                                 Text("Export ZIP", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Button(
-                                onClick = { onBuildRemoteApk(appName, packageId, serverUrl) },
+                                onClick = { onBuildRemoteApk(appName, packageId, serverUrl, buildType) },
                                 enabled = true,
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -1015,7 +1303,11 @@ fun ApkBuildDialog(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Build APK", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = if (buildType == "release") "Build Release" else "Build APK",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -1114,9 +1406,10 @@ fun ApkBuildDialog(
                             ) {
                                 Text("Export ZIP", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            if (state.serverUrl.isNotBlank()) {
+                            val isGitHubError = state.serverUrl.startsWith("github.com/", ignoreCase = true)
+                            if (state.serverUrl.isNotBlank() && !isGitHubError) {
                                 Button(
-                                    onClick = { onBuildRemoteApk(appName, packageId, state.serverUrl) },
+                                    onClick = { onBuildRemoteApk(appName, packageId, state.serverUrl, buildType) },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("retry_apk_build_button")
@@ -1128,6 +1421,21 @@ fun ApkBuildDialog(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Retry", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else if (isGitHubError && onRunGitHubCloudBuild != null && ghRepo.isNotBlank() && ghToken.isNotBlank()) {
+                                Button(
+                                    onClick = { onRunGitHubCloudBuild(appName, packageId, ghRepo, ghBranch, ghToken) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("retry_apk_build_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Retry Cloud", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1192,23 +1500,41 @@ private fun BuildPipelineProgressHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            AnimatedContent(
+                targetState = statusText,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
+                },
+                modifier = Modifier.weight(1f),
+                label = "build_status_text"
+            ) { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = if (isError) "Failed" else "${(animatedProgress * 100).toInt()}%",
-                style = MaterialTheme.typography.labelMedium,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                color = barColor
-            )
+            AnimatedContent(
+                targetState = isError,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + scaleIn(initialScale = 0.85f, animationSpec = tween(200))) togetherWith
+                        (fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)))
+                },
+                label = "build_status_percent"
+            ) { failed ->
+                Text(
+                    text = if (failed) "Failed" else "${(animatedProgress * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = barColor
+                )
+            }
         }
 
         LinearProgressIndicator(
@@ -1265,7 +1591,11 @@ private fun BuildPipelineProgressHeader(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier.size(24.dp)
                         ) {
-                            if (isCurrent && !isError && activeStep < GRADLE_BUILD_STEPS.size) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = isCurrent && !isError && activeStep < GRADLE_BUILD_STEPS.size,
+                                enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.7f, animationSpec = tween(220)),
+                                exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.7f, animationSpec = tween(160))
+                            ) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
                                     color = stepColor,
@@ -1333,7 +1663,11 @@ private fun BuildPipelineProgressHeader(
             }
         }
 
-        if (elapsedSeconds > 0 && activeStep < GRADLE_BUILD_STEPS.size && !isError) {
+        AnimatedVisibility(
+            visible = elapsedSeconds > 0 && activeStep < GRADLE_BUILD_STEPS.size && !isError,
+            enter = fadeIn(tween(220)) + expandVertically(tween(200, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(160)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing))
+        ) {
             Text(
                 text = "Elapsed: ${elapsedSeconds}s",
                 fontSize = 10.5.sp,
@@ -1347,15 +1681,31 @@ private fun BuildPipelineProgressHeader(
 @Composable
 private fun BuildLogOutputPanel(
     logs: List<ApkBuildLogLine>,
+    isBuildActive: Boolean = false,
+    isError: Boolean = false,
     onCopyLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val listState = rememberLazyListState()
+    val rawListState = rememberLazyListState()
+    val stepsListState = rememberLazyListState()
     var autoScroll by remember { mutableStateOf(true) }
+    var groupedByStep by remember { mutableStateOf(true) }
+    val expandedOverrides = remember { mutableStateMapOf<String, Boolean>() }
 
-    LaunchedEffect(logs.size, autoScroll) {
-        if (autoScroll && logs.isNotEmpty()) {
-            listState.animateScrollToItem(logs.size - 1)
+    val sections = remember(logs, isBuildActive, isError) {
+        GradleLogParserEngine.buildTaskSectionsFromApkLogs(
+            logs = logs,
+            isBuildRunning = isBuildActive,
+            isError = isError
+        )
+    }
+
+    LaunchedEffect(logs.size, autoScroll, groupedByStep, sections.size) {
+        if (!autoScroll) return@LaunchedEffect
+        if (groupedByStep && sections.isNotEmpty()) {
+            stepsListState.animateScrollToItem(sections.size - 1)
+        } else if (!groupedByStep && logs.isNotEmpty()) {
+            rawListState.animateScrollToItem(logs.size - 1)
         }
     }
 
@@ -1370,13 +1720,14 @@ private fun BuildLogOutputPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF161B22))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Terminal,
@@ -1385,30 +1736,82 @@ private fun BuildLogOutputPanel(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "Gradle Build Output (${logs.size})",
+                        text = if (groupedByStep && sections.isNotEmpty()) {
+                            "Tasks (${sections.size}) • ${logs.size} lines"
+                        } else {
+                            "Gradle Output (${logs.size})"
+                        },
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFE6EDF3)
+                        color = Color(0xFFE6EDF3),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Surface(
+                        onClick = { groupedByStep = !groupedByStep },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (groupedByStep) Color(0xFF1F6FEB).copy(alpha = 0.28f) else Color(0xFF21262D),
+                        border = BorderStroke(1.dp, if (groupedByStep) Color(0xFF58A6FF) else Color(0xFF30363D)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("toggle_build_log_steps_button")
+                    ) {
+                        Text(
+                            text = if (groupedByStep) "Steps" else "Raw",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            color = if (groupedByStep) Color(0xFF79C0FF) else Color(0xFF8B949E),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    if (groupedByStep && sections.size > 1) {
+                        val allExpanded = sections.all { sec ->
+                            expandedOverrides[sec.id]
+                                ?: (sec.status == GradleTaskStatus.RUNNING || sec.status == GradleTaskStatus.FAILED || sec.errorCount > 0)
+                        }
+                        Surface(
+                            onClick = {
+                                val target = !allExpanded
+                                sections.forEach { expandedOverrides[it.id] = target }
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF21262D),
+                            border = BorderStroke(1.dp, Color(0xFF30363D)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("toggle_all_build_steps_button")
+                        ) {
+                            Text(
+                                text = if (allExpanded) "Collapse" else "Expand",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                color = Color(0xFF8B949E),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
                     Surface(
                         onClick = { autoScroll = !autoScroll },
                         shape = RoundedCornerShape(6.dp),
                         color = if (autoScroll) Color(0xFF238636).copy(alpha = 0.25f) else Color(0xFF21262D),
-                        border = BorderStroke(1.dp, if (autoScroll) Color(0xFF3FB950) else Color(0xFF30363D))
+                        border = BorderStroke(1.dp, if (autoScroll) Color(0xFF3FB950) else Color(0xFF30363D)),
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Text(
                             text = if (autoScroll) "Auto" else "Paused",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             color = if (autoScroll) Color(0xFF3FB950) else Color(0xFF8B949E),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
 
@@ -1442,9 +1845,31 @@ private fun BuildLogOutputPanel(
                         color = Color(0xFF6E7681)
                     )
                 }
+            } else if (groupedByStep && sections.isNotEmpty()) {
+                LazyColumn(
+                    state = stepsListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .testTag("apk_build_step_sections_list"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(sections, key = { it.id }) { section ->
+                        val defaultExpanded = section.status == GradleTaskStatus.RUNNING ||
+                            section.status == GradleTaskStatus.FAILED ||
+                            section.errorCount > 0 ||
+                            sections.size == 1
+                        val isExpanded = expandedOverrides[section.id] ?: defaultExpanded
+                        CollapsibleBuildTaskSectionCard(
+                            section = section,
+                            expanded = isExpanded,
+                            onToggle = { expandedOverrides[section.id] = !isExpanded }
+                        )
+                    }
+                }
             } else {
                 LazyColumn(
-                    state = listState,
+                    state = rawListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1475,6 +1900,164 @@ private fun BuildLogOutputPanel(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
+                                color = lineColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleBuildTaskSectionCard(
+    section: GradleTaskLogSection,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val statusColor by animateColorAsState(
+        targetValue = when (section.status) {
+            GradleTaskStatus.RUNNING -> Color(0xFF58A6FF)
+            GradleTaskStatus.COMPLETED -> Color(0xFF3FB950)
+            GradleTaskStatus.FROM_CACHE -> Color(0xFFA78BFA)
+            GradleTaskStatus.UP_TO_DATE, GradleTaskStatus.SKIPPED -> Color(0xFF8B949E)
+            GradleTaskStatus.FAILED -> Color(0xFFF87171)
+        },
+        animationSpec = tween(durationMillis = 220),
+        label = "build_section_color_${section.stepNumber}"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color(0xFF161B22),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = if (section.status == GradleTaskStatus.RUNNING || section.status == GradleTaskStatus.FAILED) 0.5f else 0.25f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gradle_log_step_${section.stepNumber}")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = statusColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "#${section.stepNumber}",
+                        color = statusColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (section.status == GradleTaskStatus.RUNNING) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = statusColor,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = section.title,
+                        color = Color(0xFFE6EDF3),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val metaParts = buildList {
+                        add("${section.lines.size} line${if (section.lines.size == 1) "" else "s"}")
+                        if (section.errorCount > 0) add("${section.errorCount} err")
+                        if (section.warningCount > 0) add("${section.warningCount} warn")
+                        section.durationMs?.takeIf { it >= 50L }?.let { ms ->
+                            add(if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000f) else "${ms}ms")
+                        }
+                    }.joinToString(" • ")
+                    Text(
+                        text = metaParts,
+                        color = if (section.errorCount > 0) Color(0xFFF87171) else Color(0xFF8B949E),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = statusColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = section.status.label,
+                        color = statusColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse ${section.title}" else "Expand ${section.title}",
+                    tint = Color(0xFF8B949E),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0D1117))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    HorizontalDivider(color = Color(0xFF21262D), modifier = Modifier.padding(bottom = 3.dp))
+                    section.lines.forEach { line ->
+                        val timeText = remember(line.timestamp) {
+                            BUILD_TIME_FORMAT.format(Date(line.timestamp))
+                        }
+                        val lineColor = when (line.category) {
+                            GradleLogCategory.ERROR -> Color(0xFFF87171)
+                            GradleLogCategory.WARNING -> Color(0xFFFDE047)
+                            GradleLogCategory.TASK -> if (line.level == ConsoleLogLevel.TIP) Color(0xFF3FB950) else Color(0xFF79C0FF)
+                            GradleLogCategory.DEPENDENCY -> Color(0xFFD2A8FF)
+                            else -> if (line.level == ConsoleLogLevel.TIP) Color(0xFF3FB950) else Color(0xFFE6EDF3)
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = timeText,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp,
+                                color = Color(0xFF6E7681)
+                            )
+                            Text(
+                                text = line.message,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.5.sp,
                                 color = lineColor,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1541,24 +2124,46 @@ fun ApkExportProgressCard(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.size(22.dp)
                 ) {
-                    when {
-                        progress.isError -> Icon(
-                            imageVector = Icons.Default.Error,
-                            contentDescription = "Export failed",
-                            tint = accentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        isComplete -> Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Export complete",
-                            tint = accentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        else -> CircularProgressIndicator(
-                            strokeWidth = 2.2.dp,
-                            color = accentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    val exportIconState = when {
+                        progress.isError -> 1
+                        isComplete -> 2
+                        else -> 0
+                    }
+                    AnimatedContent(
+                        targetState = exportIconState,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + scaleIn(
+                                initialScale = 0.65f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )) togetherWith (fadeOut(tween(150)) + scaleOut(
+                                targetScale = 0.75f,
+                                animationSpec = tween(150)
+                            ))
+                        },
+                        label = "apk_export_status_icon"
+                    ) { iconState ->
+                        when (iconState) {
+                            1 -> Icon(
+                                imageVector = Icons.Default.Error,
+                                contentDescription = "Export failed",
+                                tint = accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            2 -> Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Export complete",
+                                tint = accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            else -> CircularProgressIndicator(
+                                strokeWidth = 2.2.dp,
+                                color = accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 

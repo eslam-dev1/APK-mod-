@@ -6,21 +6,20 @@ import com.example.apkgod.data.SampleProjects
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProjectBuildCheckerTest {
 
     @Test
-    fun `empty workspace reports error with starter quick fix`() {
+    fun `empty workspace reports error without starter template quick fix`() {
         val report = ProjectBuildChecker.analyze(emptyMap())
         assertFalse(report.isReadyToBuild)
         assertEquals(1, report.errorCount)
         val issue = report.issues.first()
         assertEquals("empty_workspace", issue.id)
-        assertNotNull(issue.quickFix)
-        val fixed = issue.quickFix!!.apply(emptyMap())
-        assertTrue(fixed.containsKey("index.html"))
+        assertNull(issue.quickFix)
     }
 
     @Test

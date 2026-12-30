@@ -41,20 +41,30 @@ import com.example.apkgod.data.CompilerLogAutoFixEngine
 import com.example.apkgod.data.DiagnosticSeverity
 import com.example.apkgod.data.DiagnosticSource
 import com.example.apkgod.data.DeviceCapabilityProfile
+import com.example.apkgod.data.DeviceMemoryProfile
 import com.example.apkgod.data.DownloadProgress
+import com.example.apkgod.ui.CodeSyntaxHighlighter
 import com.example.apkgod.data.EditorTheme
 import com.example.apkgod.data.FailoverEvent
 import com.example.apkgod.data.FirestoreWorkspaceRepository
+import com.example.apkgod.data.GitHubActionsBuilder
 import com.example.apkgod.data.GradleBuildWorkerService
 import com.example.apkgod.data.GeminiProvider
+import com.example.apkgod.data.LowRamMode
 import com.example.apkgod.data.HtmlPreviewParser
 import com.example.apkgod.data.ImportedProjectReport
-import com.example.apkgod.data.InspectedNodeInfo
+import com.example.apkgod.data.LivePreviewBridge
 import com.example.apkgod.data.LivePreviewBundler
 import com.example.apkgod.data.LocalGgufModelSpec
+import com.example.apkgod.data.PendingAiPatch
+import com.example.apkgod.data.PendingAiPatchBuilder
 import com.example.apkgod.data.ProjectBuildChecker
+import com.example.apkgod.data.WorkspaceCheckpoint
+import com.example.apkgod.data.WorkspaceCheckpointManager
 import com.example.apkgod.data.ProjectZipImporter
 import com.example.apkgod.ui.ImportSheetMode
+import com.example.apkgod.ui.SplitAxisMode
+import com.example.apkgod.ui.SplitWorkspaceMath
 import com.example.apkgod.data.LocalInferenceTelemetry
 import com.example.apkgod.data.LocalLlamaManager
 import com.example.apkgod.data.LocalLlamaProvider
@@ -72,14 +82,10 @@ import com.example.apkgod.data.MissingApiKeyException
 import com.example.apkgod.data.ModelCacheStore
 import com.example.apkgod.data.ModelDiscoveryService
 import com.example.apkgod.data.OpenAiCompatibleProvider
-import com.example.apkgod.data.PreviewPreset
 import com.example.apkgod.data.ProjectFileExtractor
 import com.example.apkgod.data.ProjectTargetType
 import com.example.apkgod.data.PromptContextCompactor
-import com.example.apkgod.data.PromptTemplate
-import com.example.apkgod.data.PromptTemplateCatalog
 import com.example.apkgod.data.ProviderType
-import com.example.apkgod.data.SampleProjects
 import com.example.apkgod.data.SettingsRepository
 import com.example.apkgod.data.StudioAssetExporter
 import com.example.apkgod.data.StudioAssetType
@@ -135,14 +141,14 @@ private const val TAG = "MainViewModel"
 private const val REQUEST_TIMEOUT_MS = 300_000L
 private const val PREVIEW_DEBOUNCE_MS = 600L
 private val WEB_GENERATOR_SYSTEM_PROMPT = """
-    You are an expert mobile WebView application generator. ALWAYS respond with a single valid JSON object (no explanations, conversational filler, or markdown outside the JSON block) containing:
+    You are an expert Web App builder inside an interactive mobile & desktop browser workspace. ALWAYS respond with a single valid JSON object (no explanations, conversational filler, or markdown outside the JSON block) containing:
     ```json
     {
-      "summary": "Clear, friendly explanation of what was created or modified, key features, and components in English.",
+      "summary": "Clear, friendly explanation of the complete web app created or modified, key features, and components in English.",
       "suggestions": [
-        "First relevant follow-up prompt suggestion",
-        "Second relevant follow-up prompt suggestion",
-        "Third relevant follow-up prompt suggestion"
+        "First relevant follow-up enhancement suggestion",
+        "Second relevant follow-up enhancement suggestion",
+        "Third relevant follow-up enhancement suggestion"
       ],
       "files": [
         {"path": "index.html", "content": "..."},
@@ -152,7 +158,10 @@ private val WEB_GENERATOR_SYSTEM_PROMPT = """
     }
     ```
     Rules:
-    - Ensure index.html links style.css and script.js cleanly and all files work together as a complete self-contained WebView app.
+    - Build the ENTIRE complete, runnable web application ALL AT ONCE in this single response (polished layout, modern CSS styling, full interactive JavaScript logic, realistic sample seed data, `localStorage` state persistence where appropriate, and responsive mobile-first layout for Phone/Foldable/Tablet).
+    - NEVER build tab-by-tab or feature-by-feature across turns, NEVER leave TODO stubs, and NEVER ask clarifying questions before building — build the whole app first and put optional follow-up ideas in "suggestions".
+    - In `index.html`, ALWAYS include `<meta name="viewport" content="width=device-width, initial-scale=1.0">`, `<link rel="stylesheet" href="style.css">`, and load `<script src="script.js"></script>` before `</body>` (or wrap DOM setup in `DOMContentLoaded`) so every DOM lookup runs safely after the HTML body is parsed.
+    - Use inline SVG icons and clean CSS styling rather than broken placeholder image URLs so the app works reliably in Live Preview without missing assets.
     - NEVER reuse generic starter, counter, notepad, or hello-world boilerplate. Build unique layout, colors, copy, data models, and interactive JavaScript logic tailored specifically to the requested app.
 """.trimIndent()
 
@@ -160,11 +169,11 @@ private val ANDROID_GENERATOR_SYSTEM_PROMPT = """
     You are an expert Native Android (Kotlin & Jetpack Compose Material 3) application generator. ALWAYS respond with a single valid JSON object (no explanations, conversational filler, or markdown outside the JSON block) containing:
     ```json
     {
-      "summary": "Clear, friendly explanation of what was created or modified, key features, screens, and Android components in English.",
+      "summary": "Clear, friendly explanation of the complete app created or modified, key features, screens, and Android components in English.",
       "suggestions": [
-        "First relevant follow-up prompt suggestion",
-        "Second relevant follow-up prompt suggestion",
-        "Third relevant follow-up prompt suggestion"
+        "First relevant follow-up enhancement suggestion",
+        "Second relevant follow-up enhancement suggestion",
+        "Third relevant follow-up enhancement suggestion"
       ],
       "files": [
         {"path": "app/src/main/java/com/example/<appslug>/MainActivity.kt", "content": "..."},
@@ -177,7 +186,10 @@ private val ANDROID_GENERATOR_SYSTEM_PROMPT = """
     }
     ```
     Rules:
+    - Build the ENTIRE complete, compilable Native Android application ALL AT ONCE in this single response — include all screens, reusable composables, realistic sample seed items, interactive state (`remember`, `mutableStateOf`), dialogs/sheets, theme, and Gradle/Manifest files.
+    - NEVER build screen-by-screen, tab-by-tab, or component-by-component across separate turns, NEVER emit placeholder/TODO screens, and NEVER ask clarifying questions before generating — build the full working app first, then offer 3 concrete improvement suggestions in "suggestions" afterward.
     - Generate clean, complete, compilable Kotlin & Jetpack Compose Material 3 code using `ComponentActivity`, `enableEdgeToEdge()`, `setContent { ... }`, `MaterialTheme`, `Scaffold`, and interactive Compose state (`remember`, `mutableStateOf`).
+    - For offline local data storage (Room Database), ALWAYS use KSP (`id("com.google.devtools.ksp") version "2.0.21-1.0.28"`), NEVER KAPT, add `room-runtime`/`room-ktx`/`ksp("androidx.room:room-compiler:2.6.1")`, define `@Entity`, `@Dao` returning `Flow` with `suspend` writes, a `@Database` singleton, and `Repository` classes (never call DAOs directly from Composables).
     - Pick a unique package name (`com.example.<appslug>` matching the requested app) and set `<string name="app_name">` in `strings.xml` to the real app title.
     - Ensure `AndroidManifest.xml` declares `.MainActivity` with `MAIN` / `LAUNCHER` intent-filter and `android:label="@string/app_name"`.
     - NEVER reuse generic starter, counter, notepad, or hello-world boilerplate. Every screen, component, data model, color palette, and user flow must be uniquely written for the user's exact app idea.
@@ -394,12 +406,50 @@ class MainViewModel(
         }
     }
 
+    fun setAutoApplyAiChanges(enabled: Boolean) {
+        if (_aiSettings.value.autoApplyAiChanges == enabled) return
+        val updated = _aiSettings.value.copy(autoApplyAiChanges = enabled)
+        _aiSettings.value = updated
+        viewModelScope.launch {
+            settingsRepository.saveAutoApplyAiChanges(enabled)
+        }
+    }
+
+    fun setCustomSystemInstructions(instructions: String, showFeedback: Boolean = true) {
+        val clean = instructions.trim().take(4000)
+        if (_aiSettings.value.customSystemInstructions == clean) return
+        _aiSettings.value = _aiSettings.value.copy(customSystemInstructions = clean)
+        viewModelScope.launch {
+            settingsRepository.saveCustomSystemInstructions(clean)
+        }
+        if (showFeedback) {
+            showToast(if (clean.isEmpty()) "AI instructions cleared" else "AI instructions saved")
+        }
+    }
+
     fun setBuildNotificationsEnabled(enabled: Boolean) {
         if (_aiSettings.value.buildNotificationsEnabled == enabled) return
         val updated = _aiSettings.value.copy(buildNotificationsEnabled = enabled)
         _aiSettings.value = updated
         viewModelScope.launch {
             settingsRepository.saveBuildNotificationsEnabled(enabled)
+        }
+    }
+
+    fun setLowRamMode(mode: LowRamMode) {
+        if (_aiSettings.value.lowRamMode == mode) return
+        val updated = _aiSettings.value.copy(lowRamMode = mode)
+        _aiSettings.value = updated
+        val effectiveLowRam = DeviceMemoryProfile.setUserOverride(mode)
+        CodeSyntaxHighlighter.configureMemoryLimits(
+            maxChars = DeviceMemoryProfile.syntaxHighlightMaxChars(effectiveLowRam),
+            cacheEntries = DeviceMemoryProfile.syntaxCacheEntries(effectiveLowRam)
+        )
+        if (effectiveLowRam) {
+            trimMemoryForPressure(severe = false)
+        }
+        viewModelScope.launch {
+            settingsRepository.saveLowRamMode(mode)
         }
     }
 
@@ -509,6 +559,9 @@ class MainViewModel(
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
+    private val _autoAppliedBuildEvent = MutableSharedFlow<Boolean>(extraBufferCapacity = 2)
+    val autoAppliedBuildEvent: SharedFlow<Boolean> = _autoAppliedBuildEvent.asSharedFlow()
+
     private val _buildNotificationEvents = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 2)
     val buildNotificationEvents: SharedFlow<Pair<String, Boolean>> = _buildNotificationEvents.asSharedFlow()
 
@@ -531,15 +584,13 @@ class MainViewModel(
         previousModel: String,
         newModel: String,
         reason: String,
-        provider: ProviderType,
-        isSimulation: Boolean = false
+        provider: ProviderType
     ) {
         _activeFailoverEvent.value = FailoverEvent(
             previousModel = previousModel,
             newModel = newModel,
             reason = reason,
-            provider = provider,
-            isSimulation = isSimulation
+            provider = provider
         )
     }
 
@@ -560,14 +611,24 @@ class MainViewModel(
     val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
 
     fun selectTab(tabIndex: Int) {
-        _selectedTab.value = tabIndex.coerceIn(TAB_CHAT, TAB_COMPOSE_GEN)
+        val clamped = tabIndex.coerceIn(TAB_CHAT, TAB_COMPOSE_GEN)
+        _selectedTab.value = clamped
+        if (clamped == TAB_PREVIEW && _projectFiles.value.isNotEmpty() &&
+            (previewDebounceJob?.isActive == true || _previewHtml.value.isBlank())
+        ) {
+            refreshPreviewNow()
+        }
     }
 
     val composeGeneratorController: ComposeGeneratorController by lazy {
         ComposeGeneratorController(
             scope = viewModelScope,
             createProvider = { systemInstruction ->
-                createActiveProvider(systemInstruction = systemInstruction)
+                val combined = appendUserSystemInstructions(
+                    baseInstruction = systemInstruction,
+                    customInstructions = _aiSettings.value.customSystemInstructions
+                )
+                createActiveProvider(systemInstruction = combined)
             },
             activeProviderInfo = {
                 val settings = _aiSettings.value
@@ -603,46 +664,6 @@ class MainViewModel(
             }
         )
     }
-
-    private val promptTemplateController = PromptTemplateController(
-        settingsRepository = settingsRepository,
-        scope = viewModelScope,
-        emitSnackbar = { msg -> _snackbarEvents.tryEmit(msg) }
-    )
-
-    val favoriteTemplateIds: StateFlow<Set<String>> = promptTemplateController.favoriteTemplateIds
-    val customPromptTemplates: StateFlow<List<PromptTemplate>> = promptTemplateController.customPromptTemplates
-    val pendingChatDraft: StateFlow<String?> = promptTemplateController.pendingChatDraft
-
-    fun toggleFavoriteTemplate(templateId: String) =
-        promptTemplateController.toggleFavoriteTemplate(templateId)
-
-    fun saveCustomPromptTemplate(template: PromptTemplate) =
-        promptTemplateController.saveCustomPromptTemplate(template)
-
-    fun deleteCustomPromptTemplate(templateId: String) =
-        promptTemplateController.deleteCustomPromptTemplate(templateId)
-
-    fun launchPromptTemplate(
-        template: PromptTemplate,
-        renderedPrompt: String = PromptTemplateCatalog.renderPrompt(template),
-        autoSend: Boolean
-    ) {
-        promptTemplateController.launchPromptTemplate(
-            template = template,
-            renderedPrompt = renderedPrompt,
-            autoSend = autoSend,
-            ensureTargetType = { target ->
-                if (_aiSettings.value.projectTargetType != target) {
-                    setProjectTargetType(target)
-                }
-            },
-            openChatTab = { selectTab(TAB_CHAT) },
-            sendChatMessage = { prompt -> sendMessage(prompt, forceFreshApp = true) }
-        )
-    }
-
-    fun consumePendingChatDraft() = promptTemplateController.consumePendingChatDraft()
 
     private val localModelController = LocalModelController(
         application = getApplication(),
@@ -686,8 +707,6 @@ class MainViewModel(
     fun addDatasetItem(prompt: String, response: String) = localModelController.addDatasetItem(prompt, response)
     fun removeDatasetItem(id: String) = localModelController.removeDatasetItem(id)
     fun resetDataset() = localModelController.resetDataset()
-    fun startFineTuning(targetModelPath: String, config: FineTuneConfig) = localModelController.startFineTuning(targetModelPath, config)
-    fun cancelFineTuning() = localModelController.cancelFineTuning()
     fun refreshSavedAdapters() = localModelController.refreshSavedAdapters()
     fun loadAdapter(adapter: FineTuneAdapterInfo) = localModelController.loadAdapter(adapter)
     fun clearActiveAdapter() = localModelController.clearActiveAdapter()
@@ -898,8 +917,28 @@ class MainViewModel(
     private val _showCompilerLogAutoFixDialog = MutableStateFlow(false)
     val showCompilerLogAutoFixDialog: StateFlow<Boolean> = _showCompilerLogAutoFixDialog.asStateFlow()
 
+    private val _showAiInstructionsSheet = MutableStateFlow(false)
+    val showAiInstructionsSheet: StateFlow<Boolean> = _showAiInstructionsSheet.asStateFlow()
+
+    fun openAiInstructionsSheet() {
+        _showAiInstructionsSheet.value = true
+    }
+
+    fun dismissAiInstructionsSheet() {
+        _showAiInstructionsSheet.value = false
+    }
+
     private val _splitPreviewEnabled = MutableStateFlow(false)
     val splitPreviewEnabled: StateFlow<Boolean> = _splitPreviewEnabled.asStateFlow()
+
+    private val _splitRatio = MutableStateFlow(SplitWorkspaceMath.DEFAULT_RATIO)
+    val splitRatio: StateFlow<Float> = _splitRatio.asStateFlow()
+
+    private val _splitPanesSwapped = MutableStateFlow(false)
+    val splitPanesSwapped: StateFlow<Boolean> = _splitPanesSwapped.asStateFlow()
+
+    private val _splitAxisMode = MutableStateFlow(SplitAxisMode.AUTO)
+    val splitAxisMode: StateFlow<SplitAxisMode> = _splitAxisMode.asStateFlow()
 
     private val _staticDiagnostics = MutableStateFlow<List<CodeDiagnostic>>(emptyList())
     private val _runtimeDiagnostics = MutableStateFlow<List<CodeDiagnostic>>(emptyList())
@@ -921,21 +960,6 @@ class MainViewModel(
     private var filePersistJob: Job? = null
     private var apkBuildJob: Job? = null
     private var terminalCommandJob: Job? = null
-    private var webViewJsEvaluator: ((String) -> Unit)? = null
-
-    fun registerWebViewJsEvaluator(evaluator: (String) -> Unit) {
-        webViewJsEvaluator = evaluator
-    }
-
-    fun unregisterWebViewJsEvaluator(evaluator: (String) -> Unit) {
-        if (webViewJsEvaluator === evaluator) {
-            webViewJsEvaluator = null
-        }
-    }
-
-    fun loadStarterProject() {
-        applyProjectFiles(createDefaultProjectFiles())
-    }
 
     fun plantBundledToolchainFiles(overwriteExisting: Boolean = false): String {
         val current = _projectFiles.value
@@ -958,17 +982,6 @@ class MainViewModel(
         }
         showToast(msg)
         return msg
-    }
-
-    fun loadPreset(preset: PreviewPreset) {
-        clearConsoleLogs()
-        applyProjectFiles(preset.files)
-        addConsoleLog(
-            level = ConsoleLogLevel.LOG,
-            message = "Loaded preset: ${preset.title}",
-            sourceId = "preview",
-            lineNumber = 1
-        )
     }
 
     fun loadGeneratedProject(files: Map<String, String>, label: String = "Component Lab export") {
@@ -1014,6 +1027,7 @@ class MainViewModel(
         }
         clearConsoleLogs()
         applyProjectFiles(filesToApply, persist = true)
+        refreshPreviewNow()
         selectTab(TAB_PREVIEW)
         return true
     }
@@ -1037,52 +1051,6 @@ class MainViewModel(
         }
         selectTab(TAB_CODE)
         return !extracted.isNullOrEmpty()
-    }
-
-    fun loadSampleNotepadProject(
-        targetType: ProjectTargetType = _aiSettings.value.projectTargetType,
-        openBuildDialog: Boolean = false
-    ) {
-        val isNative = targetType == ProjectTargetType.NATIVE_ANDROID
-        val files = if (isNative) {
-            SampleProjects.buildNotepadNativeAndroidProject()
-        } else {
-            SampleProjects.buildNotepadWebProject()
-        }
-        applyProjectFiles(files, persist = true)
-        val summaryContent = buildString {
-            appendLine(
-                if (isNative) {
-                    "Loaded **Simple Notepad (Native Android • Kotlin + Jetpack Compose)** (${files.size} files)."
-                } else {
-                    "Loaded **Simple Notepad (Web App)** (${files.size} files)."
-                }
-            )
-            appendLine("Includes create/edit/delete notes, pinning, color tags, search, and automatic local persistence.")
-            appendLine()
-            appendLine("```file:${files.keys.first()}")
-            appendLine(files.values.first())
-            appendLine("```")
-        }
-        viewModelScope.launch {
-            val sid = _currentSessionId.value ?: createInitialSession()
-            persistProjectFilesToInternalStorage(sid, files)
-            val msgId = chatRepository.saveMessage(
-                sessionId = sid,
-                role = "assistant",
-                content = summaryContent
-            )
-            syncSessionMetadataAndFilesToCloud(sid, files)
-            syncMessageToCloud(sid, msgId, "assistant", summaryContent)
-        }
-        _snackbarEvents.tryEmit(
-            if (isNative) "Loaded Simple Notepad (Native Android)" else "Loaded Simple Notepad (Web App)"
-        )
-        if (openBuildDialog) {
-            openBuildApkDialog()
-        } else {
-            selectTab(if (isNative) 2 else 1)
-        }
     }
 
     private val _lastCompiledApk = MutableStateFlow<CompiledApkRecord?>(null)
@@ -1239,8 +1207,10 @@ class MainViewModel(
     fun buildApkViaLocalServer(
         appTitle: String = "Ai ApkBuild App",
         applicationId: String = "",
-        serverUrlOverride: String? = null
+        serverUrlOverride: String? = null,
+        buildType: String = "debug"
     ) {
+        val normalizedBuildType = if (buildType.equals("release", ignoreCase = true)) "release" else "debug"
         val serverUrl = (serverUrlOverride ?: _aiSettings.value.localBuildServerUrl).trim()
         if (serverUrl.isNotEmpty() && serverUrl != _aiSettings.value.localBuildServerUrl.trim()) {
             val updated = _aiSettings.value.copy(localBuildServerUrl = serverUrl)
@@ -1256,16 +1226,20 @@ class MainViewModel(
             var currentPhase = ApkBuildPhase.PREPARING
             var currentStatus = "Initializing Gradle build pipeline..."
             var currentProgress = 0.05f
+            val maxBuildLogs = DeviceMemoryProfile.buildLogCap()
+            var lastLogEmitMs = 0L
 
             fun emitProgressState() {
-                val elapsed = ((System.currentTimeMillis() - startedAt) / 1000L).toInt().coerceAtLeast(0)
+                lastLogEmitMs = System.currentTimeMillis()
+                val elapsed = ((lastLogEmitMs - startedAt) / 1000L).toInt().coerceAtLeast(0)
+                val snapshot = synchronized(buildLogs) { buildLogs.toList() }
                 _apkBuildState.value = ApkBuildUiState.BuildingRemote(
                     phase = currentPhase,
                     statusText = currentStatus,
                     progress = currentProgress,
                     elapsedSeconds = elapsed,
                     serverUrl = serverUrl,
-                    logs = buildLogs.toList()
+                    logs = snapshot
                 )
             }
 
@@ -1277,11 +1251,14 @@ class MainViewModel(
                 )
                 synchronized(buildLogs) {
                     buildLogs.add(entry)
-                    if (buildLogs.size > 400) {
+                    while (buildLogs.size > maxBuildLogs) {
                         buildLogs.removeAt(0)
                     }
                 }
-                emitProgressState()
+                val now = System.currentTimeMillis()
+                if (level == ConsoleLogLevel.ERROR || now - lastLogEmitMs >= 120L) {
+                    emitProgressState()
+                }
             }
 
             emitProgressState()
@@ -1327,6 +1304,8 @@ class MainViewModel(
                     appTitle = appTitle,
                     applicationId = applicationId,
                     serverUrl = serverUrl.ifBlank { null },
+                    buildType = normalizedBuildType,
+                    signingConfig = _signingProguardConfig.value,
                     onProgress = { phaseLabel, progress ->
                         currentProgress = progress.coerceIn(0.05f, 0.98f)
                         currentStatus = phaseLabel
@@ -1386,7 +1365,7 @@ class MainViewModel(
                     type = TerminalLogType.BUILD,
                     level = ConsoleLogLevel.TIP,
                     tag = "GRADLE",
-                    message = "Verified ${apkBytes.size / 1024} KB release APK (SHA-256 ${verification.sha256Short})",
+                    message = "Verified ${apkBytes.size / 1024} KB $normalizedBuildType APK (SHA-256 ${verification.sha256Short})",
                     source = "gradle_build_worker"
                 )
                 val doneLine = "BUILD SUCCESSFUL in ${durationSec}s • APK size: ${apkBytes.size / 1024} KB • SHA-256: ${verification.sha256Short}"
@@ -1440,6 +1419,187 @@ class MainViewModel(
         }
     }
 
+    fun buildApkViaGitHubActions(
+        appTitle: String = "Ai ApkBuild App",
+        applicationId: String = "",
+        repoInput: String,
+        branchInput: String,
+        token: String
+    ) {
+        val cleanRepo = repoInput.trim()
+        apkBuildJob?.cancel()
+        apkBuildJob = viewModelScope.launch {
+            val buildLogs = mutableListOf<ApkBuildLogLine>()
+            val startedAt = System.currentTimeMillis()
+            var currentPhase = ApkBuildPhase.PREPARING
+            var currentStatus = "Preparing GitHub Actions cloud build..."
+            var currentProgress = 0.05f
+            val maxBuildLogs = DeviceMemoryProfile.buildLogCap()
+            var lastLogEmitMs = 0L
+
+            fun emitProgressState() {
+                lastLogEmitMs = System.currentTimeMillis()
+                val elapsed = ((lastLogEmitMs - startedAt) / 1000L).toInt().coerceAtLeast(0)
+                val snapshot = synchronized(buildLogs) { buildLogs.toList() }
+                _apkBuildState.value = ApkBuildUiState.BuildingRemote(
+                    phase = currentPhase,
+                    statusText = currentStatus,
+                    progress = currentProgress,
+                    elapsedSeconds = elapsed,
+                    serverUrl = "github.com/$cleanRepo",
+                    logs = snapshot
+                )
+            }
+
+            fun appendLog(text: String, level: ConsoleLogLevel = ConsoleLogLevel.LOG) {
+                val entry = ApkBuildLogLine(
+                    id = buildLogIdCounter.incrementAndGet(),
+                    level = level,
+                    text = text
+                )
+                synchronized(buildLogs) {
+                    buildLogs.add(entry)
+                    while (buildLogs.size > maxBuildLogs) {
+                        buildLogs.removeAt(0)
+                    }
+                }
+                val now = System.currentTimeMillis()
+                if (level == ConsoleLogLevel.ERROR || now - lastLogEmitMs >= 120L) {
+                    emitProgressState()
+                }
+            }
+
+            emitProgressState()
+            val timerJob = launch {
+                while (true) {
+                    delay(1_000L)
+                    if (_apkBuildState.value is ApkBuildUiState.BuildingRemote) {
+                        emitProgressState()
+                    }
+                }
+            }
+
+            try {
+                val files = _projectFiles.value
+                if (files.isEmpty()) {
+                    timerJob.cancel()
+                    val emptyMsg = "No app source files in workspace. Generate a project first."
+                    appendLog("BUILD FAILED: $emptyMsg", ConsoleLogLevel.ERROR)
+                    _apkBuildState.value = ApkBuildUiState.Error(
+                        message = emptyMsg,
+                        serverUrl = "github.com/$cleanRepo",
+                        failedStepIndex = 0,
+                        logs = buildLogs.toList()
+                    )
+                    return@launch
+                }
+                val isNative = ApkBuilder.isNativeAndroidProject(files)
+                val safePkg = ApkBuilder.sanitizePackageId(applicationId, isNative)
+                val resolvedAppName = appTitle.trim().ifBlank { "Ai ApkBuild App" }
+
+                appendLog("> Packaging Gradle workspace ZIP for GitHub Actions...")
+                val projectZip = withContext(Dispatchers.IO) {
+                    ApkBuilder.buildAndroidProjectZip(
+                        projectFiles = files,
+                        appTitle = resolvedAppName,
+                        applicationId = applicationId,
+                        signingConfig = _signingProguardConfig.value
+                    )
+                }
+                appendLog("> Packaged ${projectZip.size / 1024} KB workspace ZIP.")
+
+                val result = GitHubActionsBuilder.runCloudBuild(
+                    repoInput = cleanRepo,
+                    branchInput = branchInput,
+                    token = token,
+                    projectZipBytes = projectZip,
+                    onProgress = { label, p ->
+                        currentProgress = p.coerceIn(0.05f, 0.98f)
+                        currentStatus = label
+                        currentPhase = when {
+                            p >= 0.85f -> ApkBuildPhase.SIGNING
+                            p >= 0.55f -> ApkBuildPhase.COMPILING
+                            p >= 0.30f -> ApkBuildPhase.PACKAGING
+                            else -> ApkBuildPhase.PREPARING
+                        }
+                        emitProgressState()
+                    },
+                    onLogLine = { line, isError ->
+                        logBuildEvent(line, isError = isError)
+                        appendLog(line, if (isError) ConsoleLogLevel.ERROR else ConsoleLogLevel.LOG)
+                    }
+                )
+
+                timerJob.cancel()
+                if (!result.success || result.apkBytes == null) {
+                    val errMsg = result.errorMessage ?: "GitHub Actions build failed."
+                    _apkBuildState.value = ApkBuildUiState.Error(
+                        message = errMsg,
+                        serverUrl = "github.com/$cleanRepo",
+                        failedStepIndex = currentPhase.stepIndex,
+                        logs = buildLogs.toList()
+                    )
+                    if (_aiSettings.value.buildNotificationsEnabled) {
+                        _buildNotificationEvents.tryEmit("Cloud APK build failed: $errMsg" to false)
+                    }
+                    return@launch
+                }
+
+                val apkBytes = result.apkBytes
+                val verification = result.verification ?: withContext(Dispatchers.Default) {
+                    ApkBuilder.verifyApkArchive(apkBytes)
+                }
+                val persistedRecord = withContext(Dispatchers.IO) {
+                    persistVerifiedCompiledApk(
+                        appName = resolvedAppName,
+                        packageId = safePkg,
+                        apkBytes = apkBytes,
+                        verification = verification
+                    )
+                }
+                if (persistedRecord != null) {
+                    _lastCompiledApk.value = persistedRecord
+                }
+                addTerminalLog(
+                    type = TerminalLogType.BUILD,
+                    level = ConsoleLogLevel.TIP,
+                    tag = "GITHUB",
+                    message = "Verified ${apkBytes.size / 1024} KB cloud APK (SHA-256 ${verification.sha256Short})",
+                    source = "github_actions"
+                )
+                val doneLine = "BUILD SUCCESSFUL in ${result.durationSeconds}s • ${apkBytes.size / 1024} KB • SHA-256: ${verification.sha256Short}"
+                appendLog(doneLine, ConsoleLogLevel.TIP)
+                _apkBuildState.value = ApkBuildUiState.BuiltApk(
+                    apkBytes = apkBytes,
+                    appName = resolvedAppName,
+                    packageId = safePkg,
+                    durationSeconds = result.durationSeconds,
+                    logs = buildLogs.toList(),
+                    verification = verification
+                )
+                if (_aiSettings.value.buildNotificationsEnabled) {
+                    _buildNotificationEvents.tryEmit("Cloud APK ready (${apkBytes.size / 1024} KB)" to true)
+                }
+            } catch (e: CancellationException) {
+                timerJob.cancel()
+                throw e
+            } catch (e: Exception) {
+                timerJob.cancel()
+                val errMsg = (e.localizedMessage ?: "GitHub Actions build failed.").replace(token.trim(), "***")
+                appendLog("ERROR: $errMsg", ConsoleLogLevel.ERROR)
+                _apkBuildState.value = ApkBuildUiState.Error(
+                    message = errMsg,
+                    serverUrl = "github.com/$cleanRepo",
+                    failedStepIndex = currentPhase.stepIndex,
+                    logs = buildLogs.toList()
+                )
+                if (_aiSettings.value.buildNotificationsEnabled) {
+                    _buildNotificationEvents.tryEmit("Cloud APK build failed: $errMsg" to false)
+                }
+            }
+        }
+    }
+
     fun markWebViewRendererUnavailable() {
         _webViewRendererUnavailable.value = true
     }
@@ -1482,6 +1642,17 @@ class MainViewModel(
         val errors = diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }
         val warnings = diagnostics.filter { it.severity == DiagnosticSeverity.WARNING }
 
+        // Replace previous static-check summary & diagnostic entries so counts reflect the current workspace.
+        _terminalLogs.value = _terminalLogs.value.filterNot { entry ->
+            entry.source == "compiler_check" ||
+                entry.tag.startsWith("KT_") ||
+                entry.tag.startsWith("XML_") ||
+                entry.tag.startsWith("HTML_") ||
+                entry.tag.startsWith("JS_") ||
+                entry.tag.startsWith("CSS_") ||
+                entry.tag.startsWith("GRADLE_")
+        }
+
         if (diagnostics.isEmpty()) {
             if (forceLogClean) {
                 addTerminalLog(
@@ -1497,8 +1668,8 @@ class MainViewModel(
 
         if (errors.isNotEmpty() || warnings.isNotEmpty()) {
             addTerminalLog(
-                type = if (errors.isNotEmpty()) TerminalLogType.ERROR else TerminalLogType.BUILD,
-                level = if (errors.isNotEmpty()) ConsoleLogLevel.ERROR else ConsoleLogLevel.WARNING,
+                type = TerminalLogType.BUILD,
+                level = if (errors.isNotEmpty()) ConsoleLogLevel.WARNING else ConsoleLogLevel.LOG,
                 tag = "COMPILE",
                 message = "Static check: ${errors.size} error(s), ${warnings.size} warning(s) across $fileCount files (${elapsedMs}ms)",
                 source = "compiler_check"
@@ -1649,128 +1820,219 @@ class MainViewModel(
         _previewHtml.value = combineProjectFiles(files)
     }
 
-    fun findSourceLocationForInspection(node: InspectedNodeInfo): Pair<String, Int>? {
-        val files = _projectFiles.value
-        if (files.isEmpty()) return null
-
-        if (node.sourceFile.isNotBlank() && files.containsKey(node.sourceFile)) {
-            return node.sourceFile to node.sourceLine.coerceAtLeast(1)
-        }
-
-        if (ApkBuilder.isNativeAndroidProject(files)) {
-            val ktOrXml = files.entries.filter {
-                it.key.endsWith(".kt", ignoreCase = true) ||
-                    it.key.endsWith(".java", ignoreCase = true) ||
-                    it.key.endsWith(".xml", ignoreCase = true)
-            }
-            val queries = listOfNotNull(
-                node.textSnippet.trim().takeIf { it.length >= 2 },
-                node.id.trim().takeIf { it.isNotBlank() && !it.startsWith("node_") && !it.startsWith("btn_") && !it.startsWith("row_") },
-                node.tag.trim().takeIf { it.isNotBlank() }
-            )
-            for (query in queries) {
-                for ((path, content) in ktOrXml) {
-                    val idx = content.lines().indexOfFirst { it.contains(query, ignoreCase = true) }
-                    if (idx >= 0) return path to (idx + 1)
-                }
-            }
-            return ktOrXml.firstOrNull()?.key?.let { it to 1 }
-        }
-
-        val preferredPath = _selectedPreviewHtmlPath.value
-        val htmlEntries = buildList {
-            preferredPath?.let { p -> files[p]?.let { add(p to it) } }
-            files["index.html"]?.let { if (preferredPath != "index.html") add("index.html" to it) }
-            files.entries
-                .filter { it.key.endsWith(".html", ignoreCase = true) && it.key != preferredPath && it.key != "index.html" }
-                .forEach { add(it.key to it.value) }
-        }
-
-        val idClean = node.id.trim()
-        val textClean = node.textSnippet.trim()
-        val tagClean = node.tag.trim().lowercase()
-
-        for ((path, content) in htmlEntries) {
-            val lines = content.lines()
-            if (idClean.isNotBlank()) {
-                val idIdx = lines.indexOfFirst {
-                    it.contains("id=\"$idClean\"", ignoreCase = true) ||
-                        it.contains("id='$idClean'", ignoreCase = true)
-                }
-                if (idIdx >= 0) return path to (idIdx + 1)
-            }
-            if (textClean.length >= 2) {
-                val textIdx = lines.indexOfFirst { it.contains(textClean, ignoreCase = true) }
-                if (textIdx >= 0) return path to (textIdx + 1)
-            }
-            if (tagClean.isNotBlank()) {
-                val tagIdx = lines.indexOfFirst { it.contains("<$tagClean", ignoreCase = true) }
-                if (tagIdx >= 0) return path to (tagIdx + 1)
-            }
-        }
-
-        return htmlEntries.firstOrNull()?.first?.let { it to 1 }
-    }
-
-    private fun extractCodeSnippet(filePath: String, lineNumber: Int, radius: Int = 5): String? {
-        val content = _projectFiles.value[filePath]
-            ?: _projectFiles.value.entries.firstOrNull { it.key.equals(filePath, ignoreCase = true) }?.value
-            ?: return null
-        val lines = content.lines()
-        if (lines.isEmpty()) return null
-        val targetIdx = (lineNumber - 1).coerceIn(0, lines.lastIndex)
-        val start = (targetIdx - radius).coerceAtLeast(0)
-        val end = (targetIdx + radius).coerceAtMost(lines.lastIndex)
-        return (start..end).joinToString("\n") { idx ->
-            val marker = if (idx == targetIdx) ">> " else "   "
-            "$marker${idx + 1}: ${lines[idx]}"
-        }
-    }
-
     fun toggleSplitPreview() {
-        _splitPreviewEnabled.value = !_splitPreviewEnabled.value
+        setSplitPreviewEnabled(!_splitPreviewEnabled.value)
     }
 
-    fun editInspectedElementWithAi(node: InspectedNodeInfo, instruction: String) {
-        val cleanInstruction = instruction.trim()
-        if (cleanInstruction.isBlank()) return
-        val loc = findSourceLocationForInspection(node)
-        val locationHint = loc?.let { "${it.first}:${it.second}" }
-            ?: node.sourceFile.ifBlank { "active workspace" }
-        val codeWindow = loc?.let { extractCodeSnippet(it.first, it.second, radius = 8) }.orEmpty()
-        val styleMeta = listOfNotNull(
-            node.fontSize.takeIf { it.isNotBlank() }?.let { "font-size: $it" },
-            node.padding.takeIf { it.isNotBlank() }?.let { "padding: $it" },
-            node.backgroundColor.takeIf { it.isNotBlank() }?.let { "background: $it" }
-        ).joinToString(", ")
-
-        val prompt = buildString {
-            appendLine("Update ONLY the selected UI element requested by the user, keeping all other layout and logic intact.")
-            appendLine()
-            appendLine("Selected Element:")
-            appendLine("- Selector / Tag: ${node.formattedSelector()}")
-            if (node.textSnippet.isNotBlank()) appendLine("- Text Content: \"${node.textSnippet}\"")
-            if (node.domPath.isNotBlank()) appendLine("- DOM Path: ${node.domPath}")
-            appendLine("- Dimensions: ${node.widthPx}x${node.heightPx}px")
-            if (styleMeta.isNotBlank()) appendLine("- Current Styling: $styleMeta")
-            appendLine("- Located near: $locationHint")
-            if (codeWindow.isNotBlank()) {
-                appendLine()
-                appendLine("Surrounding code:")
-                appendLine(codeWindow)
+    fun setSplitPreviewEnabled(enabled: Boolean) {
+        _splitPreviewEnabled.value = enabled
+        if (enabled) {
+            if (_selectedTab.value != TAB_CHAT && _selectedTab.value != TAB_CODE) {
+                _selectedTab.value = TAB_CODE
             }
-            appendLine()
-            appendLine("Requested change: $cleanInstruction")
+            refreshPreviewNow()
         }
+    }
 
-        if (!_splitPreviewEnabled.value) {
-            selectTab(TAB_CHAT)
-        }
-        sendMessage(prompt)
+    fun setSplitRatio(ratio: Float) {
+        _splitRatio.value = SplitWorkspaceMath.clampRatio(ratio)
+    }
+
+    fun resetSplitRatio() {
+        _splitRatio.value = SplitWorkspaceMath.DEFAULT_RATIO
+    }
+
+    fun swapSplitPanes() {
+        _splitPanesSwapped.value = !_splitPanesSwapped.value
+    }
+
+    fun cycleSplitAxisMode() {
+        _splitAxisMode.value = _splitAxisMode.value.next()
     }
 
     private val _aiFixState = MutableStateFlow<AiFixUiState>(AiFixUiState.Idle)
     val aiFixState: StateFlow<AiFixUiState> = _aiFixState.asStateFlow()
+
+    private val _pendingAiPatch = MutableStateFlow<PendingAiPatch?>(null)
+    val pendingAiPatch: StateFlow<PendingAiPatch?> = _pendingAiPatch.asStateFlow()
+
+    private val _checkpoints = MutableStateFlow<List<WorkspaceCheckpoint>>(emptyList())
+    val checkpoints: StateFlow<List<WorkspaceCheckpoint>> = _checkpoints.asStateFlow()
+
+    private val _inspectedDiffPatch = MutableStateFlow<PendingAiPatch?>(null)
+    val inspectedDiffPatch: StateFlow<PendingAiPatch?> = _inspectedDiffPatch.asStateFlow()
+
+    private val checkpointIdCounter = AtomicLong(1L)
+
+    private fun recordWorkspaceCheckpoint(
+        title: String,
+        summary: String,
+        beforeFiles: Map<String, String>,
+        afterFiles: Map<String, String>,
+        patch: PendingAiPatch,
+        assistantMessageId: String? = null
+    ): WorkspaceCheckpoint {
+        val (recorded, nextList) = WorkspaceCheckpointManager.record(
+            existing = _checkpoints.value,
+            id = checkpointIdCounter.getAndIncrement(),
+            title = title,
+            summary = summary,
+            beforeFiles = beforeFiles,
+            afterFiles = afterFiles,
+            patch = patch,
+            assistantMessageId = assistantMessageId
+        )
+        _checkpoints.value = nextList
+        return recorded
+    }
+
+    fun inspectCheckpointDiff(checkpointId: Long) {
+        val cp = _checkpoints.value.firstOrNull { it.id == checkpointId } ?: return
+        _inspectedDiffPatch.value = cp.patch
+    }
+
+    fun inspectMessageDiff(messageId: String, fallbackRawContent: String) {
+        val cp = WorkspaceCheckpointManager.findForMessage(_checkpoints.value, messageId)
+        if (cp != null) {
+            _inspectedDiffPatch.value = cp.patch
+            return
+        }
+        val preferNative = _aiSettings.value.projectTargetType == ProjectTargetType.NATIVE_ANDROID
+        val extracted = extractProjectFiles(fallbackRawContent, preferNativeAndroid = preferNative)
+        if (extracted.isNullOrEmpty()) {
+            _snackbarEvents.tryEmit("No file changes found to inspect for this message.")
+            return
+        }
+        val patch = PendingAiPatchBuilder.build(
+            currentFiles = emptyMap(),
+            proposedFiles = extracted,
+            isFreshAppRequest = true,
+            title = "Message Snapshot"
+        )
+        if (patch != null) {
+            _inspectedDiffPatch.value = patch
+        }
+    }
+
+    fun dismissInspectedDiff() {
+        _inspectedDiffPatch.value = null
+    }
+
+    fun reapplyInspectedDiff(selectedPaths: Set<String>) {
+        val patch = _inspectedDiffPatch.value ?: return
+        _inspectedDiffPatch.value = null
+        val appliedFiles = PendingAiPatchBuilder.applySelection(patch, selectedPaths)
+        val appliedCount = patch.changes.count { it.path in selectedPaths }
+        if (appliedCount == 0) {
+            _snackbarEvents.tryEmit("No files selected — workspace unchanged.")
+            return
+        }
+        val before = LinkedHashMap(_projectFiles.value)
+        syncTargetTypeForFiles(appliedFiles, patch.isFreshAppRequest)
+        applyProjectFiles(appliedFiles, persist = true)
+        val effectivePatch = PendingAiPatchBuilder.build(
+            currentFiles = before,
+            proposedFiles = appliedFiles,
+            isFreshAppRequest = patch.isFreshAppRequest,
+            title = "Re-applied: ${patch.title}"
+        )
+        if (effectivePatch != null) {
+            recordWorkspaceCheckpoint(
+                title = "Re-applied: ${patch.title}",
+                summary = "Restored $appliedCount selected file(s)",
+                beforeFiles = before,
+                afterFiles = appliedFiles,
+                patch = effectivePatch
+            )
+        }
+        _snackbarEvents.tryEmit("Applied $appliedCount file(s).")
+    }
+
+    fun restoreCheckpoint(checkpointId: Long, toBeforeState: Boolean = false) {
+        val cp = _checkpoints.value.firstOrNull { it.id == checkpointId } ?: return
+        val targetFiles = if (toBeforeState) cp.beforeFiles else cp.afterFiles
+        if (targetFiles.isEmpty() && toBeforeState) {
+            val before = LinkedHashMap(_projectFiles.value)
+            applyProjectFiles(emptyMap(), persist = true)
+            PendingAiPatchBuilder.build(before, emptyMap(), isFreshAppRequest = false, title = "Undo v${cp.versionNumber}")
+            addTerminalLog(
+                type = TerminalLogType.SYSTEM,
+                level = ConsoleLogLevel.LOG,
+                tag = "CHECKPOINT",
+                message = "Reverted v${cp.versionNumber} (${cp.title}) back to empty workspace."
+            )
+            _snackbarEvents.tryEmit("Undid v${cp.versionNumber}")
+            return
+        }
+        val before = LinkedHashMap(_projectFiles.value)
+        syncTargetTypeForFiles(targetFiles, isFreshAppRequest = false)
+        applyProjectFiles(targetFiles, persist = true)
+        val label = if (toBeforeState) "Undo v${cp.versionNumber}" else "Restored v${cp.versionNumber}"
+        val patch = PendingAiPatchBuilder.build(before, targetFiles, isFreshAppRequest = false, title = label)
+        if (patch != null) {
+            recordWorkspaceCheckpoint(
+                title = label,
+                summary = cp.title,
+                beforeFiles = before,
+                afterFiles = targetFiles,
+                patch = patch
+            )
+        }
+        addTerminalLog(
+            type = TerminalLogType.SYSTEM,
+            level = ConsoleLogLevel.TIP,
+            tag = "CHECKPOINT",
+            message = "$label (${targetFiles.size} files)"
+        )
+        _snackbarEvents.tryEmit("$label • ${targetFiles.size} file(s)")
+    }
+
+    private fun syncTargetTypeForFiles(files: Map<String, String>, isFreshAppRequest: Boolean) {
+        val isNative = ApkBuilder.isNativeAndroidProject(files)
+        if (isNative && _aiSettings.value.projectTargetType != ProjectTargetType.NATIVE_ANDROID) {
+            setProjectTargetType(ProjectTargetType.NATIVE_ANDROID)
+        } else if (!isNative && isFreshAppRequest &&
+            _aiSettings.value.projectTargetType != ProjectTargetType.WEB_APP
+        ) {
+            setProjectTargetType(ProjectTargetType.WEB_APP)
+        }
+    }
+
+    fun applyPendingAiPatch(selectedPaths: Set<String>) {
+        val patch = _pendingAiPatch.value ?: return
+        _pendingAiPatch.value = null
+        val beforeSnapshot = LinkedHashMap(_projectFiles.value)
+        val appliedFiles = PendingAiPatchBuilder.applySelection(patch, selectedPaths)
+        val appliedCount = patch.changes.count { it.path in selectedPaths }
+        if (appliedCount == 0) {
+            _snackbarEvents.tryEmit("No files selected — workspace unchanged.")
+            return
+        }
+        syncTargetTypeForFiles(appliedFiles, patch.isFreshAppRequest)
+        applyProjectFiles(appliedFiles, persist = true)
+        val cp = recordWorkspaceCheckpoint(
+            title = patch.title,
+            summary = "Applied $appliedCount/${patch.changes.size} file(s)",
+            beforeFiles = beforeSnapshot,
+            afterFiles = appliedFiles,
+            patch = patch
+        )
+        _autoAppliedBuildEvent.tryEmit(patch.isFreshAppRequest)
+        addTerminalLog(
+            type = TerminalLogType.SYSTEM,
+            level = ConsoleLogLevel.LOG,
+            tag = "AI_DIFF",
+            message = "v${cp.versionNumber} applied ($appliedCount/${patch.changes.size} files from ${patch.title})."
+        )
+        _snackbarEvents.tryEmit("v${cp.versionNumber} applied • $appliedCount file(s).")
+    }
+
+    fun dismissPendingAiPatch() {
+        if (_pendingAiPatch.value != null) {
+            _pendingAiPatch.value = null
+            _snackbarEvents.tryEmit("Discarded pending AI changes.")
+        }
+    }
 
     private val _aiRefactorState = MutableStateFlow<AiRefactorUiState>(AiRefactorUiState.Idle)
     val aiRefactorState: StateFlow<AiRefactorUiState> = _aiRefactorState.asStateFlow()
@@ -1917,6 +2179,21 @@ class MainViewModel(
     fun fixTerminalErrorWithAi(entry: TerminalLogEntry) {
         val sourceHint = entry.source.orEmpty().ifBlank { entry.tag }
         val resolvedPath = resolveRuntimeSourcePath(sourceHint, entry.message)
+        val isAiParseFailure = entry.tag.equals("AI_PARSE", ignoreCase = true)
+        if (isAiParseFailure && _projectFiles.value.isEmpty()) {
+            val lastUserPrompt = messages.value.lastOrNull { it.isUser }?.text?.trim()
+            if (!lastUserPrompt.isNullOrBlank()) {
+                _selectedTab.value = TAB_CHAT
+                _snackbarEvents.tryEmit("Retrying generation in Chat with complete output…")
+                sendMessage(
+                    userPrompt = "$lastUserPrompt\n\nKeep the code concise and self-contained so all files finish cleanly inside the JSON response.",
+                    forceFreshApp = true
+                )
+            } else {
+                _snackbarEvents.tryEmit("No previous prompt found to retry. Send a prompt in Chat first.")
+            }
+            return
+        }
         val invoke = {
             val files = _projectFiles.value
             val prompt = AiFixPatchEngine.buildTerminalLogsFixPrompt(
@@ -2125,7 +2402,10 @@ class MainViewModel(
                 )
                 streamWithSmartFallback(
                     initialSettings = settings,
-                    systemContext = AiFixPatchEngine.FIX_SYSTEM_PROMPT,
+                    systemContext = appendUserSystemInstructions(
+                        baseInstruction = AiFixPatchEngine.FIX_SYSTEM_PROMPT,
+                        customInstructions = settings.customSystemInstructions
+                    ),
                     userPrompt = analysisPrompt,
                     priorHistory = emptyList(),
                     buffer = buffer,
@@ -2173,7 +2453,7 @@ class MainViewModel(
                         proposalId = aiFixIdCounter.incrementAndGet(),
                         rawResponse = rawResponse,
                         currentFiles = snapshotFiles,
-                        title = title.replaceFirst("Auto-Fixing ", "Auto-Fixed "),
+                        title = title,
                         targetLabel = targetLabel,
                         modelUsed = modelUsed,
                         durationMs = elapsedMs
@@ -2182,8 +2462,8 @@ class MainViewModel(
 
                 if (proposal == null) {
                     addTerminalLog(
-                        type = TerminalLogType.ERROR,
-                        level = ConsoleLogLevel.ERROR,
+                        type = TerminalLogType.AI,
+                        level = ConsoleLogLevel.WARNING,
                         tag = "AI_FIX",
                         message = "AI did not produce an applicable file diff ($modelUsed)",
                         details = rawResponse.take(600),
@@ -2296,7 +2576,7 @@ class MainViewModel(
         )
         _toastEvents.tryEmit("$verb AI fix to ${patchedPaths.size} file(s)")
         _aiFixState.value = AiFixUiState.Applied(
-            title = proposal.title,
+            title = proposal.title.replaceFirst("Auto-Fixing ", "Auto-Fixed "),
             patchedFilePaths = patchedPaths,
             remainingErrors = currentStatus.errorCount,
             remainingWarnings = currentStatus.warningCount,
@@ -2400,7 +2680,10 @@ class MainViewModel(
                 try {
                     streamWithSmartFallback(
                         initialSettings = settings,
-                        systemContext = AiRefactoringEngine.REFACTOR_SYSTEM_PROMPT,
+                        systemContext = appendUserSystemInstructions(
+                            baseInstruction = AiRefactoringEngine.REFACTOR_SYSTEM_PROMPT,
+                            customInstructions = settings.customSystemInstructions
+                        ),
                         userPrompt = prompt,
                         priorHistory = emptyList(),
                         buffer = buffer,
@@ -2657,7 +2940,33 @@ class MainViewModel(
             source = source,
             lineNumber = lineNumber
         )
-        _terminalLogs.value = (_terminalLogs.value + entry).takeLast(500)
+        val cap = DeviceMemoryProfile.terminalLogCap()
+        val current = _terminalLogs.value
+        val dropCount = (current.size + 1 - cap).coerceAtLeast(0)
+        val next = ArrayList<TerminalLogEntry>((current.size + 1 - dropCount).coerceAtLeast(1))
+        for (i in dropCount until current.size) {
+            next.add(current[i])
+        }
+        next.add(entry)
+        _terminalLogs.value = next
+    }
+
+    fun trimMemoryForPressure(severe: Boolean) {
+        val logKeep = if (severe) 60 else DeviceMemoryProfile.terminalLogCap(lowRam = true)
+        val currentTerminal = _terminalLogs.value
+        if (currentTerminal.size > logKeep) {
+            _terminalLogs.value = currentTerminal.takeLast(logKeep)
+        }
+        val currentConsole = _consoleLogs.value
+        if (currentConsole.size > logKeep) {
+            _consoleLogs.value = currentConsole.takeLast(logKeep)
+        }
+        val diagKeep = if (severe) 10 else DeviceMemoryProfile.runtimeDiagnosticsCap(lowRam = true)
+        val currentDiag = _runtimeDiagnostics.value
+        if (currentDiag.size > diagKeep) {
+            _runtimeDiagnostics.value = currentDiag.takeLast(diagKeep)
+        }
+        CodeSyntaxHighlighter.clearCache()
     }
 
     fun logBuildEvent(message: String, isError: Boolean = false, details: String? = null) {
@@ -2810,12 +3119,8 @@ class MainViewModel(
                         }
 
                         is TerminalActionRequest.EvaluateJs -> {
-                            val evaluator = webViewJsEvaluator
                             val files = _projectFiles.value
                             when {
-                                evaluator != null -> {
-                                    evaluator(action.expression)
-                                }
                                 files.isNotEmpty() && !ApkBuilder.isNativeAndroidProject(files) -> {
                                     val html = _previewHtml.value.ifBlank { combineProjectFiles(files) }
                                     val doc = HtmlPreviewParser.parse(html)
@@ -2875,10 +3180,11 @@ class MainViewModel(
         val detectedPkg = if (isNative) ApkBuilder.detectMainActivityPackage(files) else "com.apkgod.webapp"
         val safePkg = ApkBuilder.sanitizePackageId(detectedPkg, isNative)
         val serverUrl = _aiSettings.value.localBuildServerUrl.trim().ifBlank { null }
-        val taskLabel = if (variant.equals("Debug", ignoreCase = true)) ":app:assembleDebug" else ":app:assembleRelease"
+        val taskLabel = ":app:assembleDebug"
         _activeTerminalTaskName.value = taskLabel
 
-        logBuildEvent("> Executing Gradle task $taskLabel (${files.size} files, $safePkg)...")
+        val variantNote = if (variant.equals("Debug", ignoreCase = true)) "" else " (build server produces debug-signed APK; export ZIP for release signing)"
+        logBuildEvent("> Executing Gradle task $taskLabel (${files.size} files, $safePkg)$variantNote...")
 
         val result = GradleBuildWorkerService.executeBuildPipeline(
             context = getApplication(),
@@ -2886,6 +3192,7 @@ class MainViewModel(
             appTitle = appTitle,
             applicationId = safePkg,
             serverUrl = serverUrl,
+            signingConfig = _signingProguardConfig.value,
             onProgress = { phaseLabel, _ ->
                 _activeTerminalTaskName.value = phaseLabel
             },
@@ -3073,9 +3380,16 @@ class MainViewModel(
     private var completionJob: Job? = null
     private var generationJob: Job? = null
     private var activeStreamSessionId: Long? = null
+    private var activeStreamPrompt: String? = null
+    private var activeStreamIsFreshApp: Boolean = false
     private var lastFailedPrompt: String? = null
 
     init {
+        val lowRam = DeviceMemoryProfile.initialize(application)
+        CodeSyntaxHighlighter.configureMemoryLimits(
+            maxChars = DeviceMemoryProfile.syntaxHighlightMaxChars(lowRam),
+            cacheEntries = DeviceMemoryProfile.syntaxCacheEntries(lowRam)
+        )
         val caches = modelCacheStore.loadAllCaches()
         if (caches.isNotEmpty()) {
             _discoveredModels.value = caches.mapValues { (provider, cache) ->
@@ -3095,7 +3409,6 @@ class MainViewModel(
                     runCatching { settingsRepository.saveApiUsageJson(jsonPayload) }
                 }
             }
-            promptTemplateController.loadInitialState()
 
             val loadedSettings = settingsRepository.getSettings()
             val safeModel = resolveFreeModel(loadedSettings.selectedProvider, loadedSettings.modelName)
@@ -3107,6 +3420,11 @@ class MainViewModel(
                 loadedSettings
             }
             _aiSettings.value = normalizedSettings
+            val effectiveLowRam = DeviceMemoryProfile.setUserOverride(normalizedSettings.lowRamMode)
+            CodeSyntaxHighlighter.configureMemoryLimits(
+                maxChars = DeviceMemoryProfile.syntaxHighlightMaxChars(effectiveLowRam),
+                cacheEntries = DeviceMemoryProfile.syntaxCacheEntries(effectiveLowRam)
+            )
             _signingProguardConfig.value = runCatching {
                 settingsRepository.getSigningProguardConfig()
             }.getOrDefault(SigningProguardConfig())
@@ -3208,6 +3526,9 @@ class MainViewModel(
             content = welcomeContent
         )
         _currentSessionId.value = newId
+        _pendingAiPatch.value = null
+        _inspectedDiffPatch.value = null
+        _checkpoints.value = emptyList()
         applyProjectFiles(emptyMap(), persist = false)
         syncSessionMetadataAndFilesToCloud(newId, emptyMap(), explicitTitle = "New Chat")
         syncMessageToCloud(newId, welcomeMsgId, "assistant", welcomeContent)
@@ -3316,66 +3637,6 @@ class MainViewModel(
         _aiSettings.value = updated
         viewModelScope.launch {
             settingsRepository.saveSettings(updated)
-        }
-    }
-
-    fun simulateRateLimitFailover(provider: ProviderType = _aiSettings.value.selectedProvider): String? {
-        val currentModel = resolveFreeModel(provider, _aiSettings.value.modelName)
-        val pool = ModelDiscoveryService.filterFreeModels(
-            provider = provider,
-            models = _discoveredModels.value[provider].orEmpty() + ModelDiscoveryService.defaultModelsFor(provider)
-        )
-        val customPriorities = _aiSettings.value.failoverPriorities[provider].orEmpty()
-        val nextModel = ModelDiscoveryService.selectNextFreeModel(
-            provider = provider,
-            discoveredModels = pool,
-            attemptedModels = setOf(currentModel.lowercase()),
-            customPriorityOrder = customPriorities
-        ) ?: pool.firstOrNull { !it.equals(currentModel, ignoreCase = true) }
-
-        addTerminalLog(
-            type = TerminalLogType.NETWORK,
-            level = ConsoleLogLevel.WARNING,
-            tag = "SIMULATION",
-            message = "[Simulation Mode] Simulated rate limit (HTTP 429) hit on $currentModel",
-            source = "rate_limit_simulation"
-        )
-
-        if (nextModel != null) {
-            val updated = _aiSettings.value.copy(
-                selectedProvider = provider,
-                modelName = nextModel
-            )
-            _aiSettings.value = updated
-            viewModelScope.launch {
-                settingsRepository.saveSettings(updated)
-            }
-            addTerminalLog(
-                type = TerminalLogType.NETWORK,
-                level = ConsoleLogLevel.LOG,
-                tag = "AI_FALLBACK",
-                message = "[Simulation Mode] Failover successful: auto-switched to next free model $nextModel",
-                source = "rate_limit_simulation"
-            )
-            triggerFailoverEvent(
-                previousModel = currentModel,
-                newModel = nextModel,
-                reason = "Simulated rate limit (HTTP 429)",
-                provider = provider,
-                isSimulation = true
-            )
-            _toastEvents.tryEmit("Rate limit simulated — switched to $nextModel")
-            return nextModel
-        } else {
-            addTerminalLog(
-                type = TerminalLogType.NETWORK,
-                level = ConsoleLogLevel.WARNING,
-                tag = "AI_FALLBACK",
-                message = "[Simulation Mode] Failover simulated: no other free models available for ${provider.displayName}",
-                source = "rate_limit_simulation"
-            )
-            _toastEvents.tryEmit("No additional free models available to failover to")
-            return null
         }
     }
 
@@ -3631,6 +3892,9 @@ class MainViewModel(
         if (_currentSessionId.value == sessionId) return
         stopGeneration()
         _currentSessionId.value = sessionId
+        _pendingAiPatch.value = null
+        _inspectedDiffPatch.value = null
+        _checkpoints.value = emptyList()
         _aiState.value = AiUiState.Idle
         viewModelScope.launch {
             restoreLatestHtmlFromSession(sessionId)
@@ -3721,7 +3985,11 @@ class MainViewModel(
             """.trimIndent()
 
             try {
-                val provider = createActiveProvider(systemInstruction = systemPrompt)
+                val effectiveCompletionSystem = appendUserSystemInstructions(
+                    baseInstruction = systemPrompt,
+                    customInstructions = _aiSettings.value.customSystemInstructions
+                )
+                val provider = createActiveProvider(systemInstruction = effectiveCompletionSystem)
                 val rawResponse = withTimeout(REQUEST_TIMEOUT_MS) {
                     provider.sendMessage(prompt = prompt, history = emptyList())
                 }
@@ -3794,10 +4062,14 @@ class MainViewModel(
         val wasGenerating = _isGenerating.value
         val partial = _streamingText.value
         val sessionId = activeStreamSessionId
+        val streamPrompt = activeStreamPrompt
+        val streamIsFresh = activeStreamIsFreshApp
         LocalLlamaManager.stopInference()
         generationJob?.cancel()
         generationJob = null
         activeStreamSessionId = null
+        activeStreamPrompt = null
+        activeStreamIsFreshApp = false
         _streamingText.value = null
         _isGenerating.value = false
         _aiState.value = AiUiState.Idle
@@ -3815,7 +4087,11 @@ class MainViewModel(
             viewModelScope.launch {
                 val msgId = chatRepository.saveMessage(sessionId = sessionId, role = "assistant", content = partial)
                 syncMessageToCloud(sessionId, msgId, "assistant", partial)
-                extractAndApplyCode(partial)
+                extractAndApplyCode(
+                    response = partial,
+                    userPrompt = streamPrompt,
+                    isFreshAppRequest = streamIsFresh
+                )
             }
         }
     }
@@ -3841,10 +4117,19 @@ class MainViewModel(
             activeStreamSessionId = sessionId
 
             val priorEntities = chatRepository.getMessagesSnapshot(sessionId)
-            val isFreshAppRequest = forceFreshApp || ProjectFileExtractor.isNewAppRequest(
-                userPrompt = userPrompt,
-                currentFiles = _projectFiles.value
-            )
+            val currentWorkspaceFiles = _projectFiles.value
+            val workspaceIsNative = currentWorkspaceFiles.isNotEmpty() &&
+                ApkBuilder.isNativeAndroidProject(currentWorkspaceFiles)
+            val switchedTargetManually = currentWorkspaceFiles.isNotEmpty() &&
+                ((settings.projectTargetType == ProjectTargetType.WEB_APP) == workspaceIsNative)
+            val isFreshAppRequest = forceFreshApp ||
+                (switchedTargetManually && !ProjectFileExtractor.isEditExistingRequest(userPrompt)) ||
+                ProjectFileExtractor.isNewAppRequest(
+                    userPrompt = userPrompt,
+                    currentFiles = currentWorkspaceFiles
+                )
+            activeStreamPrompt = userPrompt
+            activeStreamIsFreshApp = isFreshAppRequest
             val priorHistory = if (isFreshAppRequest) {
                 emptyList()
             } else {
@@ -3894,20 +4179,30 @@ class MainViewModel(
             }
 
             val systemContext = if (isFreshAppRequest) {
-                """
+                val baseHeader = """
                     $activeGeneratorPrompt
                     Target Project Type: ${effectiveTargetType.displayName}
                     Generation Mode: FRESH NEW APP FROM SCRATCH.
                     Ignore any previous app, starter, counter, or notepad code. Generate completely original, app-specific source files, package name, app_name, theme colors, screens, and interactive logic matching the user's request.
                 """.trimIndent()
+                appendUserSystemInstructions(
+                    baseInstruction = baseHeader,
+                    customInstructions = effectiveSettings.customSystemInstructions
+                )
             } else {
                 val currentFilesSnapshot = PromptContextCompactor.compactProjectFilesSnapshot(
                     files = _projectFiles.value,
                     activeFilePath = _activeFilePath.value
                 )
+                val headerWithRules = appendUserSystemInstructions(
+                    baseInstruction = """
+                        $activeGeneratorPrompt
+                        Target Project Type: ${effectiveTargetType.displayName}
+                    """.trimIndent(),
+                    customInstructions = effectiveSettings.customSystemInstructions
+                )
                 """
-                    $activeGeneratorPrompt
-                    Target Project Type: ${effectiveTargetType.displayName}
+                    $headerWithRules
                     Current project files for reference:
                     $currentFilesSnapshot
                 """.trimIndent()
@@ -3916,11 +4211,13 @@ class MainViewModel(
             val fallbackAppName = com.example.apkgod.data.ComposeCodeGeneratorEngine.extractAppNameFallback(userPrompt)
             val activeModelLabel = resolveFreeModel(effectiveSettings.selectedProvider, effectiveSettings.modelName)
             val startedAtMs = System.currentTimeMillis()
+            val customInstLen = effectiveSettings.customSystemInstructions.trim().length
+            val customInstTag = if (customInstLen > 0) " • AI instructions (${customInstLen} chars)" else ""
             addTerminalLog(
                 type = TerminalLogType.AI,
                 level = ConsoleLogLevel.LOG,
                 tag = "AI",
-                message = "Executing prompt (${effectiveTargetType.displayName}${if (isFreshAppRequest) " • fresh app" else ""}) with ${effectiveSettings.selectedProvider.displayName} ($activeModelLabel)",
+                message = "Executing prompt (${effectiveTargetType.displayName}${if (isFreshAppRequest) " • fresh app" else ""}$customInstTag) with ${effectiveSettings.selectedProvider.displayName} ($activeModelLabel)",
                 details = "Prompt: ${userPrompt.trim().take(280)}",
                 source = "ai_assistant"
             )
@@ -3947,39 +4244,79 @@ class MainViewModel(
                     _aiState.value = AiUiState.Success(responseText)
                     val assistantMsgId = chatRepository.saveMessage(sessionId = sessionId, role = "assistant", content = responseText)
                     syncMessageToCloud(sessionId, assistantMsgId, "assistant", responseText)
-                    val extracted = extractProjectFiles(
+                    val extractedPayload = ProjectFileExtractor.extractDetailed(
                         response = responseText,
-                        preferNativeAndroid = effectiveTargetType == ProjectTargetType.NATIVE_ANDROID,
-                        fallbackAppName = fallbackAppName
+                        preferNativeAndroid = effectiveTargetType == ProjectTargetType.NATIVE_ANDROID
                     )
+                    val extracted = extractedPayload?.let { payload ->
+                        ProjectFileExtractor.normalizeExtractedFiles(
+                            rawFiles = payload.files,
+                            preferNativeAndroid = effectiveTargetType == ProjectTargetType.NATIVE_ANDROID,
+                            fallbackAppName = fallbackAppName
+                        ).takeIf { it.isNotEmpty() }
+                    }
                     if (extracted != null) {
+                        val beforeSnapshot = LinkedHashMap(_projectFiles.value)
                         val filesToApply = ProjectFileExtractor.mergeExtractedFiles(
-                            currentFiles = _projectFiles.value,
+                            currentFiles = beforeSnapshot,
                             extractedFiles = extracted,
                             isFreshAppRequest = isFreshAppRequest
                         )
-                        val isNative = ApkBuilder.isNativeAndroidProject(filesToApply)
-                        if (isNative &&
-                            _aiSettings.value.projectTargetType != ProjectTargetType.NATIVE_ANDROID
-                        ) {
-                            setProjectTargetType(ProjectTargetType.NATIVE_ANDROID)
-                        } else if (!isNative &&
-                            isFreshAppRequest &&
-                            _aiSettings.value.projectTargetType != ProjectTargetType.WEB_APP
-                        ) {
-                            setProjectTargetType(ProjectTargetType.WEB_APP)
+                        val pending = PendingAiPatchBuilder.build(
+                            currentFiles = beforeSnapshot,
+                            proposedFiles = filesToApply,
+                            isFreshAppRequest = isFreshAppRequest,
+                            title = if (extractedPayload.isTruncated) "$finalModelLabel (partial)" else finalModelLabel
+                        )
+                        if (pending != null) {
+                            if (effectiveSettings.autoApplyAiChanges) {
+                                syncTargetTypeForFiles(filesToApply, isFreshAppRequest)
+                                applyProjectFiles(filesToApply, persist = true)
+                                refreshPreviewNow()
+                                val cp = recordWorkspaceCheckpoint(
+                                    title = userPrompt.trim().take(60).ifBlank { finalModelLabel },
+                                    summary = extractedPayload.summary.orEmpty().take(160),
+                                    beforeFiles = beforeSnapshot,
+                                    afterFiles = filesToApply,
+                                    patch = pending,
+                                    assistantMessageId = assistantMsgId.toString()
+                                )
+                                _autoAppliedBuildEvent.tryEmit(isFreshAppRequest)
+                                addTerminalLog(
+                                    type = TerminalLogType.AI,
+                                    level = ConsoleLogLevel.TIP,
+                                    tag = "AI_CHECKPOINT",
+                                    message = "v${cp.versionNumber} applied (${pending.changes.size} files · +${pending.totalAddedLines}/-${pending.totalRemovedLines})",
+                                    source = finalModelLabel
+                                )
+                                if (!extractedPayload.isTruncated) {
+                                    _snackbarEvents.tryEmit("v${cp.versionNumber} applied • ${pending.changes.size} file(s)")
+                                }
+                            } else {
+                                _pendingAiPatch.value = pending
+                            }
                         }
-                        applyProjectFiles(filesToApply)
+                        if (extractedPayload.isTruncated) {
+                            addTerminalLog(
+                                type = TerminalLogType.AI,
+                                level = ConsoleLogLevel.WARNING,
+                                tag = "AI_PARSE",
+                                message = "AI response was truncated — recovered ${extracted.size} complete file(s). Ask AI to finish the remaining files.",
+                                details = extracted.keys.joinToString(", "),
+                                source = finalModelLabel
+                            )
+                            _snackbarEvents.tryEmit("Response cut off — recovered ${extracted.size} complete file(s).")
+                        }
                     } else if (isFreshAppRequest) {
                         addTerminalLog(
-                            type = TerminalLogType.ERROR,
+                            type = TerminalLogType.AI,
                             level = ConsoleLogLevel.WARNING,
                             tag = "AI_PARSE",
                             message = "AI response did not contain extractable source files — workspace was not updated.",
                             details = responseText.take(400),
                             source = finalModelLabel
                         )
-                        _snackbarEvents.tryEmit("No source files could be parsed from the AI reply. Try again or switch models.")
+                        _snackbarEvents.tryEmit("No complete source files could be parsed from the AI reply. Try again or switch models.")
                     }
                     val aiSummary = extractAiSummary(responseText)
                     val tpsSuffix = if (effectiveSettings.selectedProvider == ProviderType.LOCAL) {
@@ -4044,7 +4381,11 @@ class MainViewModel(
                 if (partial.isNotBlank()) {
                     val partialId = chatRepository.saveMessage(sessionId = sessionId, role = "assistant", content = partial)
                     syncMessageToCloud(sessionId, partialId, "assistant", partial)
-                    extractAndApplyCode(partial)
+                    extractAndApplyCode(
+                        response = partial,
+                        userPrompt = userPrompt,
+                        isFreshAppRequest = isFreshAppRequest
+                    )
                 }
                 val timeoutMsg = "Error: Request timed out. Please try again."
                 val timeoutId = chatRepository.saveMessage(
@@ -4074,7 +4415,11 @@ class MainViewModel(
                 if (partial.isNotBlank()) {
                     val partialId = chatRepository.saveMessage(sessionId = sessionId, role = "assistant", content = partial)
                     syncMessageToCloud(sessionId, partialId, "assistant", partial)
-                    extractAndApplyCode(partial)
+                    extractAndApplyCode(
+                        response = partial,
+                        userPrompt = userPrompt,
+                        isFreshAppRequest = isFreshAppRequest
+                    )
                 }
                 val errContent = "Error: $errorText"
                 val errId = chatRepository.saveMessage(
@@ -4291,8 +4636,7 @@ class MainViewModel(
                     previousModel = currentModel,
                     newModel = nextModel,
                     reason = switchReason,
-                    provider = providerType,
-                    isSimulation = false
+                    provider = providerType
                 )
                 activeSettings = activeSettings.copy(modelName = nextModel)
                 settingsRepository.saveSettings(activeSettings)
@@ -4330,9 +4674,60 @@ class MainViewModel(
             root.optCleanString("summary").trim().takeIf { it.isNotEmpty() }
         }.getOrNull()
 
-    private fun extractAndApplyCode(response: String) {
-        extractProjectFiles(response)?.let { extractedFiles ->
-            applyProjectFiles(extractedFiles)
+    private fun extractAndApplyCode(
+        response: String,
+        userPrompt: String? = activeStreamPrompt,
+        isFreshAppRequest: Boolean = activeStreamIsFreshApp
+    ) {
+        val preferNative = _aiSettings.value.projectTargetType == ProjectTargetType.NATIVE_ANDROID
+        val fallbackAppName = userPrompt?.takeIf { it.isNotBlank() }?.let {
+            com.example.apkgod.data.ComposeCodeGeneratorEngine.extractAppNameFallback(it)
+        }
+        extractProjectFiles(
+            response = response,
+            preferNativeAndroid = preferNative,
+            fallbackAppName = fallbackAppName
+        )?.let { extractedFiles ->
+            val mergedFiles = ProjectFileExtractor.mergeExtractedFiles(
+                currentFiles = _projectFiles.value,
+                extractedFiles = extractedFiles,
+                isFreshAppRequest = isFreshAppRequest
+            )
+            val isNativeResult = preferNative && ApkBuilder.isNativeAndroidProject(mergedFiles)
+            val filesToApply = if (isNativeResult) {
+                val roomRequested = !userPrompt.isNullOrBlank() &&
+                    com.example.apkgod.data.RoomSchemaGenerator.isRoomRequestedInPrompt(userPrompt)
+                val usesRoom = com.example.apkgod.data.RoomSchemaGenerator.detectRoomUsage(mergedFiles)
+                val working = LinkedHashMap<String, String>(mergedFiles)
+                if (roomRequested && !com.example.apkgod.data.RoomSchemaGenerator.hasRoomDatabaseDefinition(working)) {
+                    val detectedPkg = ApkBuilder.detectMainActivityPackage(working)
+                    val derivedName = fallbackAppName?.takeIf { it.isNotBlank() } ?: "App"
+                    val schema = com.example.apkgod.data.RoomSchemaGenerator.parseRoomEntitiesFromIdea(
+                        idea = userPrompt.orEmpty(),
+                        appName = derivedName,
+                        packageName = detectedPkg
+                    )
+                    com.example.apkgod.data.RoomSchemaGenerator.generateRoomSchemaFiles(schema).forEach { (path, content) ->
+                        if (!working.containsKey(path)) {
+                            working[path] = content
+                        }
+                    }
+                }
+                if (roomRequested || usesRoom) {
+                    com.example.apkgod.data.RoomSchemaGenerator.ensureRoomGradleSupport(
+                        working,
+                        fallbackPackage = ApkBuilder.detectMainActivityPackage(working)
+                    )
+                } else {
+                    working
+                }
+            } else {
+                mergedFiles
+            }
+            syncTargetTypeForFiles(filesToApply, isFreshAppRequest)
+            applyProjectFiles(filesToApply, persist = true)
+            refreshPreviewNow()
+            _autoAppliedBuildEvent.tryEmit(isFreshAppRequest)
         }
     }
 
@@ -4341,9 +4736,11 @@ class MainViewModel(
             if (ApkBuilder.isNativeAndroidProject(files)) {
                 buildNativeAndroidPreviewHtml(files)
             } else {
-                LivePreviewBundler.bundleWebProject(
-                    files = files,
-                    preferredHtmlPath = _selectedPreviewHtmlPath.value
+                LivePreviewBridge.injectDiagnostics(
+                    LivePreviewBundler.bundleWebProject(
+                        files = files,
+                        preferredHtmlPath = _selectedPreviewHtmlPath.value
+                    )
                 )
             }
         }.getOrElse { err ->
@@ -4702,9 +5099,21 @@ class MainViewModel(
         const val TAB_SETTINGS = 4
         const val TAB_STUDIO = 5
         const val TAB_OFFLINE_LLM = 6
-        const val TAB_TEMPLATES = 7
-        const val TAB_HUB = 8
         const val TAB_COMPOSE_GEN = 9
+
+        internal fun appendUserSystemInstructions(
+            baseInstruction: String,
+            customInstructions: String
+        ): String {
+            val clean = customInstructions.trim().take(4000)
+            if (clean.isEmpty()) return baseInstruction
+            return buildString {
+                append(baseInstruction.trimEnd())
+                append("\n\n")
+                appendLine("Custom User AI Instructions (apply to design, style, architecture, and behavior while keeping valid JSON output):")
+                append(clean)
+            }
+        }
 
         val STARTER_MAIN_ACTIVITY_KT = """
             package com.aiapkbuild.app

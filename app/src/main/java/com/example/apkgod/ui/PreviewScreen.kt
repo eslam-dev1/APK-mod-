@@ -2,8 +2,10 @@ package com.example.apkgod.ui
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorManager
@@ -29,12 +31,27 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.media.AudioManager
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DevicesFold
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.TabletAndroid
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,7 +60,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -55,11 +75,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.apkgod.data.ApkBuilder
 import com.example.apkgod.data.DiagnosticSeverity
 import com.example.apkgod.data.HtmlPreviewDocument
 import com.example.apkgod.data.HtmlPreviewNode
 import com.example.apkgod.data.HtmlPreviewParser
+import com.example.apkgod.data.LivePreviewBridge
 import com.example.apkgod.data.LivePreviewBundler
 import com.example.apkgod.data.NativeAndroidPreviewParser
 import com.example.apkgod.ui.theme.LocalAppAccentPalette
@@ -69,6 +94,60 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
+
+enum class PreviewDimensionPreset(
+    val id: String,
+    val label: String,
+    val widthDp: Int,
+    val heightDp: Int,
+    val sizeClassLabel: String,
+    val cornerRadiusDp: Int,
+    val icon: ImageVector
+) {
+    PHONE(
+        id = "phone",
+        label = "Phone",
+        widthDp = 412,
+        heightDp = 915,
+        sizeClassLabel = "Compact",
+        cornerRadiusDp = 24,
+        icon = Icons.Default.PhoneAndroid
+    ),
+    FOLDABLE(
+        id = "foldable",
+        label = "Foldable",
+        widthDp = 673,
+        heightDp = 841,
+        sizeClassLabel = "Medium",
+        cornerRadiusDp = 20,
+        icon = Icons.Default.DevicesFold
+    ),
+    TABLET(
+        id = "tablet",
+        label = "Tablet",
+        widthDp = 1024,
+        heightDp = 768,
+        sizeClassLabel = "Expanded",
+        cornerRadiusDp = 16,
+        icon = Icons.Default.TabletAndroid
+    );
+
+    fun resolveWidthDp(isLandscape: Boolean): Int = if (isLandscape) heightDp else widthDp
+    fun resolveHeightDp(isLandscape: Boolean): Int = if (isLandscape) widthDp else heightDp
+    fun resolveSizeClassLabel(isLandscape: Boolean): String {
+        val w = resolveWidthDp(isLandscape)
+        return when {
+            w >= 840 -> "Expanded"
+            w >= 600 -> "Medium"
+            else -> "Compact"
+        }
+    }
+
+    companion object {
+        fun fromId(id: String): PreviewDimensionPreset =
+            entries.firstOrNull { it.id == id } ?: PHONE
+    }
+}
 
 private class WebViewLoadTracker(
     var code: String? = null,
@@ -80,22 +159,101 @@ private class WebViewLoadTracker(
 @Composable
 fun PreviewScreen(
     viewModel: MainViewModel,
+    isCompactSplitPane: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val runningOnEmulator = remember(context) { isLikelyEmulator(context) }
-    var useWebViewEngine by rememberSaveable(runningOnEmulator) { mutableStateOf(!runningOnEmulator) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isEmulatorEnv = remember(context) { isLikelyEmulator(context) }
+    var useWebViewEngine by rememberSaveable { mutableStateOf(!isEmulatorEnv) }
+    var forceSoftwareLayer by rememberSaveable { mutableStateOf(false) }
+    var hasAttemptedSoftwareRetry by rememberSaveable { mutableStateOf(false) }
+    val effectiveUseSoftwareLayer = isEmulatorEnv || forceSoftwareLayer
 
-    val projectFiles by viewModel.projectFiles.collectAsState()
-    val liveCode by viewModel.previewHtml.collectAsState()
-    val webViewUnavailable by viewModel.webViewRendererUnavailable.collectAsState()
-    val selectedPreviewHtmlPath by viewModel.selectedPreviewHtmlPath.collectAsState()
+    val projectFiles by viewModel.projectFiles.collectAsStateWithLifecycle()
+    val liveCode by viewModel.previewHtml.collectAsStateWithLifecycle()
+    val webViewUnavailable by viewModel.webViewRendererUnavailable.collectAsStateWithLifecycle()
+    val selectedPreviewHtmlPath by viewModel.selectedPreviewHtmlPath.collectAsStateWithLifecycle()
+    val consoleLogs by viewModel.consoleLogs.collectAsStateWithLifecycle()
+    val consoleErrorCount = remember(consoleLogs) { consoleLogs.count { it.level == ConsoleLogLevel.ERROR } }
 
     var refreshKey by remember { mutableIntStateOf(0) }
     var webViewEpoch by remember { mutableIntStateOf(0) }
+    var selectedDimensionId by rememberSaveable { mutableStateOf(PreviewDimensionPreset.PHONE.id) }
+    var isLandscape by rememberSaveable { mutableStateOf(false) }
+    var showConsoleOverlay by rememberSaveable { mutableStateOf(false) }
+    var nativePreviewDark by rememberSaveable { mutableStateOf(true) }
+    var nativeBackTrigger by remember { mutableIntStateOf(0) }
+    var nativeHomeTrigger by remember { mutableIntStateOf(0) }
+    var nativeCanGoBack by remember { mutableStateOf(false) }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    var isPreviewMuted by rememberSaveable { mutableStateOf(false) }
+    val selectedDimension = remember(selectedDimensionId) { PreviewDimensionPreset.fromId(selectedDimensionId) }
     val loadTracker = remember(webViewEpoch) { WebViewLoadTracker() }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
     var isPageLoaded by remember { mutableStateOf(false) }
+
+    fun applyMediaMute(muted: Boolean) {
+        isPreviewMuted = muted
+        runCatching {
+            audioManager?.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+                0
+            )
+        }
+        val wv = activeWebView
+        if (wv != null && !loadTracker.isDestroyed) {
+            val js = "document.querySelectorAll('audio,video').forEach(el => { el.muted = $muted; });"
+            runCatching { wv.evaluateJavascript(js, null) }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activeWebView, loadTracker, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = activeWebView ?: return@LifecycleEventObserver
+            if (loadTracker.isDestroyed) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> runCatching {
+                    wv.onPause()
+                    wv.pauseTimers()
+                }
+                Lifecycle.Event.ON_RESUME -> runCatching {
+                    wv.onResume()
+                    wv.resumeTimers()
+                }
+                else -> Unit
+            }
+        }
+        @Suppress("DEPRECATION")
+        val trimCallback = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                    val wv = activeWebView ?: return
+                    if (!loadTracker.isDestroyed) {
+                        runCatching { wv.clearCache(false) }
+                    }
+                }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                val wv = activeWebView ?: return
+                if (!loadTracker.isDestroyed) {
+                    runCatching { wv.clearCache(false) }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        val appContext = context.applicationContext
+        runCatching { appContext.registerComponentCallbacks(trimCallback) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { appContext.unregisterComponentCallbacks(trimCallback) }
+        }
+    }
 
     val isNativeAndroid = remember(projectFiles) { ApkBuilder.isNativeAndroidProject(projectFiles) }
     val htmlEntryPaths = remember(projectFiles, isNativeAndroid) {
@@ -103,8 +261,13 @@ fun PreviewScreen(
             emptyList()
         } else {
             projectFiles.keys
-                .filter { it.endsWith(".html", ignoreCase = true) }
-                .sortedWith(compareBy<String> { !it.equals("index.html", ignoreCase = true) }.thenBy { it.lowercase() })
+                .filter { it.endsWith(".html", ignoreCase = true) || it.endsWith(".htm", ignoreCase = true) }
+                .sortedWith(
+                    compareBy<String> { !it.trimStart('/').equals("index.html", ignoreCase = true) }
+                        .thenBy { !it.trimStart('/').endsWith("/index.html", ignoreCase = true) }
+                        .thenBy { it.length }
+                        .thenBy { it.lowercase() }
+                )
         }
     }
     val activeHtmlPath = remember(htmlEntryPaths, selectedPreviewHtmlPath) {
@@ -138,21 +301,39 @@ fun PreviewScreen(
         }
     }
 
-    var debouncedHtml by remember { mutableStateOf(liveCode) }
-    var lastAppliedRefreshKey by remember { mutableIntStateOf(refreshKey) }
-    LaunchedEffect(liveCode, refreshKey) {
-        val isManualRefresh = refreshKey != lastAppliedRefreshKey
-        if (isManualRefresh || debouncedHtml.isBlank()) {
-            lastAppliedRefreshKey = refreshKey
-            debouncedHtml = liveCode
+    val effectiveHtml = remember(liveCode, projectFiles, activeHtmlPath, isNativeAndroid) {
+        if (!isNativeAndroid && liveCode.isBlank() && projectFiles.isNotEmpty()) {
+            runCatching {
+                LivePreviewBridge.injectDiagnostics(
+                    LivePreviewBundler.bundleWebProject(projectFiles, preferredHtmlPath = activeHtmlPath)
+                )
+            }.getOrDefault(liveCode)
         } else {
-            delay(180L)
-            debouncedHtml = liveCode
+            liveCode
         }
     }
 
-    val parsedNativeDoc = remember(liveCode) {
-        runCatching { HtmlPreviewParser.parse(liveCode) }.getOrElse {
+    LaunchedEffect(projectFiles, isNativeAndroid, liveCode) {
+        if (!isNativeAndroid && projectFiles.isNotEmpty() && liveCode.isBlank()) {
+            viewModel.refreshPreviewNow()
+        }
+    }
+
+    var debouncedHtml by remember { mutableStateOf(effectiveHtml) }
+    var lastAppliedRefreshKey by remember { mutableIntStateOf(refreshKey) }
+    LaunchedEffect(effectiveHtml, refreshKey) {
+        val isManualRefresh = refreshKey != lastAppliedRefreshKey
+        if (isManualRefresh || debouncedHtml.isBlank()) {
+            lastAppliedRefreshKey = refreshKey
+            debouncedHtml = effectiveHtml
+        } else {
+            delay(180L)
+            debouncedHtml = effectiveHtml
+        }
+    }
+
+    val parsedNativeDoc = remember(effectiveHtml) {
+        runCatching { HtmlPreviewParser.parse(effectiveHtml) }.getOrElse {
             HtmlPreviewDocument(
                 title = "HTML Preview",
                 nodes = emptyList(),
@@ -190,6 +371,41 @@ fun PreviewScreen(
             .testTag("preview_screen")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            PreviewDeviceControlBar(
+                selectedPreset = selectedDimension,
+                isLandscape = isLandscape,
+                isMuted = isPreviewMuted,
+                canGoBack = if (isNativeAndroid) nativeCanGoBack else (activeWebView?.canGoBack() == true),
+                showThemeToggle = isNativeAndroid,
+                previewDarkTheme = nativePreviewDark,
+                consoleErrorCount = consoleErrorCount,
+                isConsoleOpen = showConsoleOverlay,
+                onBack = {
+                    if (isNativeAndroid) {
+                        nativeBackTrigger++
+                    } else {
+                        val wv = activeWebView
+                        if (wv != null && !loadTracker.isDestroyed && wv.canGoBack()) {
+                            runCatching { wv.goBack() }
+                        }
+                    }
+                },
+                onHome = {
+                    if (isNativeAndroid) {
+                        nativeHomeTrigger++
+                    } else {
+                        htmlEntryPaths.firstOrNull()?.let { viewModel.setPreviewHtmlEntry(it) }
+                        viewModel.refreshPreviewNow()
+                        refreshKey++
+                    }
+                },
+                onSelectPreset = { selectedDimensionId = it.id },
+                onToggleOrientation = { isLandscape = !isLandscape },
+                onToggleMute = { applyMediaMute(!isPreviewMuted) },
+                onToggleTheme = { nativePreviewDark = !nativePreviewDark },
+                onToggleConsole = { showConsoleOverlay = !showConsoleOverlay }
+            )
+
             if (!isNativeAndroid && htmlEntryPaths.size >= 2) {
                 var showHtmlPagesMenu by remember { mutableStateOf(false) }
                 Surface(
@@ -271,35 +487,57 @@ fun PreviewScreen(
                     NativeAndroidComposePreview(
                         doc = nativeAndroidDoc,
                         refreshKey = refreshKey,
+                        dimensionPreset = selectedDimension,
+                        isLandscape = isLandscape,
+                        previewDarkTheme = nativePreviewDark,
+                        backTrigger = nativeBackTrigger,
+                        homeTrigger = nativeHomeTrigger,
+                        onCanGoBackChange = { nativeCanGoBack = it },
                         onLogEvent = { level, msg ->
                             viewModel.addConsoleLog(level, msg, "compose-preview", 1)
                         },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else if (useNativeCanvas) {
-                    NativeHtmlPreview(
-                        doc = parsedNativeDoc,
-                        refreshKey = refreshKey,
-                        allowWebViewRetry = webViewProviderAvailable && !(runningOnEmulator && webViewUnavailable),
-                        onLogEvent = { level, msg ->
-                            viewModel.addConsoleLog(level, msg, "preview", 1)
-                        },
-                        onEnableWebView = {
-                            if (webViewProviderAvailable && !(runningOnEmulator && webViewUnavailable)) {
-                                viewModel.retryWebViewRenderer()
-                                useWebViewEngine = true
-                                webViewEpoch++
+                    ResponsiveViewportFrame(
+                        preset = selectedDimension,
+                        isLandscape = isLandscape,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        NativeHtmlPreview(
+                            doc = parsedNativeDoc,
+                            refreshKey = refreshKey,
+                            allowWebViewRetry = webViewProviderAvailable,
+                            bannerMessage = when {
+                                webViewUnavailable -> "WebView unavailable · Safe static preview"
+                                isEmulatorEnv && !useWebViewEngine -> "Safe preview · JS paused on emulator"
+                                else -> "Static fallback · JS disabled"
+                            },
+                            onLogEvent = { level, msg ->
+                                viewModel.addConsoleLog(level, msg, "preview", 1)
+                            },
+                            onEnableWebView = {
+                                if (webViewProviderAvailable) {
+                                    viewModel.retryWebViewRenderer()
+                                    useWebViewEngine = true
+                                    webViewEpoch++
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 } else {
-                    key(webViewEpoch) {
+                    ResponsiveWebViewFrame(
+                        preset = selectedDimension,
+                        isLandscape = isLandscape,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        key(webViewEpoch) {
                         AndroidView<View>(
                             factory = { ctx ->
                                 try {
                                     createConfiguredWebView(
                                         context = ctx,
-                                        useSoftwareLayer = runningOnEmulator,
+                                        useSoftwareLayer = effectiveUseSoftwareLayer,
                                         projectFilesProvider = { projectFilesRef.get() },
                                         onNavigateLocalHtml = { localPath ->
                                             latestNavigateLocalHtml(localPath)
@@ -331,7 +569,8 @@ fun PreviewScreen(
                                             )
                                         },
                                         onRendererGone = { deadView, didCrash ->
-                                            Log.w("PreviewScreen", "WebView renderer process gone (didCrash=$didCrash)")
+                                            if (loadTracker.isDestroyed) return@createConfiguredWebView
+                                            Log.w("PreviewScreen", "WebView renderer process gone (didCrash=$didCrash, swLayer=$effectiveUseSoftwareLayer)")
                                             loadTracker.isDestroyed = true
                                             disposeWebViewSafely(deadView, rendererAlreadyGone = true)
                                             Handler(Looper.getMainLooper()).post {
@@ -340,8 +579,26 @@ fun PreviewScreen(
                                                 if (activeWebView === deadView) {
                                                     activeWebView = null
                                                 }
-                                                useWebViewEngine = false
-                                                viewModel.markWebViewRendererUnavailable()
+                                                if (!effectiveUseSoftwareLayer && !hasAttemptedSoftwareRetry) {
+                                                    hasAttemptedSoftwareRetry = true
+                                                    forceSoftwareLayer = true
+                                                    viewModel.addConsoleLog(
+                                                        ConsoleLogLevel.WARNING,
+                                                        "WebView renderer stopped (didCrash=$didCrash). Retrying with software layer...",
+                                                        "webview",
+                                                        1
+                                                    )
+                                                    webViewEpoch++
+                                                } else {
+                                                    viewModel.addConsoleLog(
+                                                        ConsoleLogLevel.WARNING,
+                                                        "WebView renderer unavailable (didCrash=$didCrash). Switched to static preview fallback.",
+                                                        "webview",
+                                                        1
+                                                    )
+                                                    useWebViewEngine = false
+                                                    viewModel.markWebViewRendererUnavailable()
+                                                }
                                             }
                                         }
                                     )
@@ -370,9 +627,11 @@ fun PreviewScreen(
                                     if (activeWebView !== webView) {
                                         activeWebView = webView
                                     }
-                                    if (loadTracker.code != debouncedHtml ||
-                                        loadTracker.baseUrl != previewBaseUrl ||
-                                        loadTracker.refreshKey != lastAppliedRefreshKey
+                                    if (debouncedHtml.isNotBlank() && (
+                                        loadTracker.code != debouncedHtml ||
+                                            loadTracker.baseUrl != previewBaseUrl ||
+                                            loadTracker.refreshKey != lastAppliedRefreshKey
+                                        )
                                     ) {
                                         isPageLoaded = false
                                         loadTracker.code = debouncedHtml
@@ -412,29 +671,434 @@ fun PreviewScreen(
                                 .fillMaxSize()
                                 .testTag("preview_webview")
                         )
+                        }
                     }
                 }
             }
         }
 
-        FloatingActionButton(
-            onClick = {
-                viewModel.refreshPreviewNow()
-                if (webViewUnavailable && !runningOnEmulator && webViewProviderAvailable) {
-                    viewModel.retryWebViewRenderer()
-                    webViewEpoch++
-                } else {
-                    refreshKey++
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .testTag("refresh_preview_fab")
+        AnimatedVisibility(
+            visible = showConsoleOverlay,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Icon(imageVector = Icons.Default.Refresh, contentDescription = "Refresh Preview")
+            PreviewConsoleOverlay(
+                logs = consoleLogs,
+                onClear = { viewModel.clearConsoleLogs() },
+                onClose = { showConsoleOverlay = false },
+                onFixError = { entry ->
+                    showConsoleOverlay = false
+                    viewModel.fixConsoleErrorWithAi(entry)
+                }
+            )
+        }
+
+        if (!showConsoleOverlay) {
+            if (isCompactSplitPane) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        viewModel.refreshPreviewNow()
+                        if (!isNativeAndroid && !isEmulatorEnv && (webViewUnavailable || !useWebViewEngine) && webViewProviderAvailable) {
+                            viewModel.retryWebViewRenderer()
+                            useWebViewEngine = true
+                            webViewEpoch++
+                        } else {
+                            refreshKey++
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .testTag("refresh_preview_fab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh Preview",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                FloatingActionButton(
+                    onClick = {
+                        viewModel.refreshPreviewNow()
+                        if (!isNativeAndroid && !isEmulatorEnv && (webViewUnavailable || !useWebViewEngine) && webViewProviderAvailable) {
+                            viewModel.retryWebViewRenderer()
+                            useWebViewEngine = true
+                            webViewEpoch++
+                        } else {
+                            refreshKey++
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .testTag("refresh_preview_fab")
+                ) {
+                    Icon(imageVector = Icons.Default.Refresh, contentDescription = "Refresh Preview")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewDeviceControlBar(
+    selectedPreset: PreviewDimensionPreset,
+    isLandscape: Boolean,
+    isMuted: Boolean,
+    canGoBack: Boolean,
+    showThemeToggle: Boolean,
+    previewDarkTheme: Boolean,
+    consoleErrorCount: Int,
+    isConsoleOpen: Boolean,
+    onBack: () -> Unit,
+    onHome: () -> Unit,
+    onSelectPreset: (PreviewDimensionPreset) -> Unit,
+    onToggleOrientation: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onToggleConsole: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showPresetMenu by remember { mutableStateOf(false) }
+    val accent = LocalAppAccentPalette.current
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("preview_dimension_bar")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    enabled = canGoBack,
+                    modifier = Modifier.testTag("preview_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Preview back",
+                        tint = if (canGoBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onHome,
+                    modifier = Modifier.testTag("preview_home_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = "Preview home",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleOrientation,
+                    modifier = Modifier.testTag("preview_orientation_toggle_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ScreenRotation,
+                        contentDescription = if (isLandscape) "Switch to Portrait" else "Switch to Landscape",
+                        tint = if (isLandscape) accent.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleMute,
+                    modifier = Modifier.testTag("preview_volume_toggle_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute preview audio" else "Mute preview audio",
+                        tint = if (isMuted) accent.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Box {
+                    Surface(
+                        onClick = { showPresetMenu = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("preview_dim_${selectedPreset.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = selectedPreset.icon,
+                                contentDescription = "Device size",
+                                tint = accent.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = selectedPreset.label,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showPresetMenu,
+                        onDismissRequest = { showPresetMenu = false },
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        PreviewDimensionPreset.entries.forEach { preset ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "${preset.label} (${preset.widthDp}×${preset.heightDp})",
+                                        color = if (preset == selectedPreset) accent.primary else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (preset == selectedPreset) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = preset.icon,
+                                        contentDescription = null,
+                                        tint = if (preset == selectedPreset) accent.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showPresetMenu = false
+                                    onSelectPreset(preset)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (showThemeToggle) {
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier.testTag("native_android_theme_toggle_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (previewDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = if (previewDarkTheme) "Switch to Light preview" else "Switch to Dark preview",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onToggleConsole,
+                    modifier = Modifier.testTag("preview_console_toggle_btn")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (consoleErrorCount > 0) {
+                                Badge(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ) {
+                                    Text("${consoleErrorCount.coerceAtMost(99)}", fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = if (isConsoleOpen) "Hide live console" else "Show live console",
+                            tint = when {
+                                isConsoleOpen -> accent.primary
+                                consoleErrorCount > 0 -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+@Composable
+internal fun ResponsiveViewportFrame(
+    preset: PreviewDimensionPreset,
+    isLandscape: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val effectiveW = preset.resolveWidthDp(isLandscape)
+    val effectiveH = preset.resolveHeightDp(isLandscape)
+    val sizeClassLabel = preset.resolveSizeClassLabel(isLandscape)
+    val orientLabel = if (isLandscape) "Landscape" else "Portrait"
+
+    BoxWithConstraints(
+        modifier = modifier
+            .background(Color(0xFF0A0F1D))
+            .padding(
+                horizontal = if (modifier == Modifier) 12.dp else 8.dp,
+                vertical = 6.dp
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        val isTightPane = maxHeight < 260.dp || maxWidth < 260.dp
+        val headerReserve = if (isTightPane) 26.dp else 30.dp
+        val availW = maxWidth.coerceAtLeast(80.dp)
+        val availH = (maxHeight - headerReserve).coerceAtLeast(64.dp)
+        val targetW = effectiveW.dp
+        val targetH = effectiveH.dp
+        val scale = minOf(availW / targetW, availH / targetH, 1f).coerceAtLeast(0.14f)
+        val visualW = targetW * scale
+        val visualH = targetH * scale
+        val scalePct = (scale * 100f).toInt()
+        val cornerRadius = (preset.cornerRadiusDp * scale).dp
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (isTightPane) 4.dp else 8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xFF16191F),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                modifier = Modifier.testTag("preview_dimension_readout")
+            ) {
+                Text(
+                    text = "${preset.label} · $orientLabel · $sizeClassLabel · $effectiveW × $effectiveH dp · $scalePct%",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(cornerRadius),
+                color = Color(0xFF16191F),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                modifier = Modifier
+                    .size(visualW, visualH)
+                    .testTag("preview_viewport_frame_${preset.id}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .requiredSize(targetW, targetH)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                transformOrigin = TransformOrigin.Center
+                            }
+                    ) {
+                        content()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResponsiveWebViewFrame(
+    preset: PreviewDimensionPreset,
+    isLandscape: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val effectiveW = preset.resolveWidthDp(isLandscape)
+    val effectiveH = preset.resolveHeightDp(isLandscape)
+    val sizeClassLabel = preset.resolveSizeClassLabel(isLandscape)
+    val orientLabel = if (isLandscape) "Landscape" else "Portrait"
+
+    BoxWithConstraints(
+        modifier = modifier
+            .background(Color(0xFF0A0F1D))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        val isTightPane = maxHeight < 260.dp || maxWidth < 260.dp
+        val headerReserve = if (isTightPane) 26.dp else 30.dp
+        val availW = maxWidth.coerceAtLeast(80.dp)
+        val availH = (maxHeight - headerReserve).coerceAtLeast(64.dp)
+        val aspect = effectiveW.toFloat() / effectiveH.toFloat()
+        val targetW = minOf(effectiveW.dp, availW)
+        val fittedH = targetW / aspect
+        val visualH = if (fittedH <= availH) fittedH else availH
+        val visualW = if (fittedH <= availH) targetW else availH * aspect
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (isTightPane) 4.dp else 8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xFF16191F),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                modifier = Modifier.testTag("preview_dimension_readout")
+            ) {
+                val renderedW = visualW.value.toInt()
+                val renderedH = visualH.value.toInt()
+                val isClamped = renderedW < effectiveW - 4 || renderedH < effectiveH - 4
+                val readoutText = if (isClamped) {
+                    "${preset.label} · $orientLabel · $effectiveW × $effectiveH (fit $renderedW × $renderedH dp)"
+                } else {
+                    "${preset.label} · $orientLabel · $sizeClassLabel · $effectiveW × $effectiveH dp"
+                }
+                Text(
+                    text = readoutText,
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(preset.cornerRadiusDp.dp.coerceAtMost(18.dp)),
+                color = Color(0xFF16191F),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                modifier = Modifier
+                    .size(visualW, visualH)
+                    .testTag("preview_viewport_frame_${preset.id}")
+            ) {
+                content()
+            }
         }
     }
 }
@@ -691,6 +1355,8 @@ private fun createConfiguredWebView(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
+        isFocusable = true
+        isFocusableInTouchMode = true
         setBackgroundColor(android.graphics.Color.rgb(15, 23, 42))
         if (useSoftwareLayer) {
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -702,13 +1368,22 @@ private fun createConfiguredWebView(
         settings.setSupportZoom(false)
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
-        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        @Suppress("DEPRECATION")
+        run {
+            settings.allowFileAccessFromFileURLs = false
+            settings.allowUniversalAccessFromFileURLs = false
+            settings.setGeolocationEnabled(false)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { settings.safeBrowsingEnabled = false }
             runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true) }
         }
-        runCatching { onResume() }
+        runCatching {
+            onResume()
+            resumeTimers()
+        }
         webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                 if (consoleMessage != null) {
@@ -828,46 +1503,66 @@ private fun NativeHtmlPreview(
     doc: HtmlPreviewDocument,
     refreshKey: Int,
     allowWebViewRetry: Boolean,
+    bannerMessage: String = "Static fallback · JS disabled",
     onLogEvent: (ConsoleLogLevel, String) -> Unit,
     onEnableWebView: () -> Unit
 ) {
-    var dynamicCounter by remember(doc, refreshKey) { mutableIntStateOf(0) }
     var lastActionFeedback by remember(doc, refreshKey) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F172A))
+            .background(Color(0xFF0E1013))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (allowWebViewRetry) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFF16191F),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .testTag("static_fallback_banner")
+        ) {
             Row(
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                TextButton(
-                    onClick = onEnableWebView,
-                    modifier = Modifier.testTag("retry_webview_button")
-                ) {
-                    Text(
-                        text = "Use WebView",
-                        color = Color(0xFF38BDF8),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                Text(
+                    text = bannerMessage,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f)
+                )
+                if (allowWebViewRetry) {
+                    TextButton(
+                        onClick = onEnableWebView,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("retry_webview_button")
+                    ) {
+                        Text(
+                            text = "Use WebView",
+                            color = Color(0xFF38BDF8),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
 
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = Color(0xFF1E293B),
-            border = BorderStroke(1.dp, Color(0xFF334155)),
+            color = Color(0xFF16191F),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
@@ -928,14 +1623,8 @@ private fun NativeHtmlPreview(
                         }
 
                         is HtmlPreviewNode.MetricValue -> {
-                            val baseInt = node.text.toIntOrNull()
-                            val displayValue = if (baseInt != null && (node.id == "count" || idx <= 4)) {
-                                (baseInt + dynamicCounter).toString()
-                            } else {
-                                node.text
-                            }
                             Text(
-                                text = displayValue,
+                                text = node.text,
                                 color = if (node.id == "count") Color(0xFFF43F5E) else Color(0xFF38BDF8),
                                 fontSize = if (node.id == "count") 40.sp else 24.sp,
                                 fontWeight = FontWeight.Bold,
@@ -947,17 +1636,16 @@ private fun NativeHtmlPreview(
                             if (node.isPrimary) {
                                 Button(
                                     onClick = {
-                                        if (node.onClickExpr.contains("increment", ignoreCase = true) ||
-                                            node.label.contains("click", ignoreCase = true)
-                                        ) {
-                                            dynamicCounter++
+                                        lastActionFeedback = if (allowWebViewRetry) {
+                                            "Tapped '${node.label}' (tap Use WebView to execute JS)"
+                                        } else {
+                                            "Tapped '${node.label}' (static fallback)"
                                         }
-                                        lastActionFeedback = "Triggered: ${node.label}"
-                                        onLogEvent(ConsoleLogLevel.LOG, "[NativePreview] Button '${node.label}' clicked")
+                                        onLogEvent(ConsoleLogLevel.LOG, "[StaticFallback] Button '${node.label}' clicked")
                                     },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF6366F1),
-                                        contentColor = Color.White
+                                        containerColor = Color(0xFF0EA5E9),
+                                        contentColor = Color(0xFF06131C)
                                     ),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -1065,8 +1753,8 @@ private fun NativeHtmlPreview(
                                     unfocusedBorderColor = Color(0xFF475569),
                                     focusedTextColor = Color(0xFFF8FAFC),
                                     unfocusedTextColor = Color(0xFFF8FAFC),
-                                    focusedContainerColor = Color(0xFF0F172A),
-                                    unfocusedContainerColor = Color(0xFF0F172A)
+                                    focusedContainerColor = Color(0xFF0E1013),
+                                    unfocusedContainerColor = Color(0xFF0E1013)
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1138,55 +1826,31 @@ private fun PreviewEmptyState(
             )
 
             Text(
-                text = "Generate or select a project in Chat to render its live UI here.",
+                text = "Generate or import a project in Build to render its live preview here.",
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
-            Surface(
+            Button(
                 onClick = onStartBuilding,
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Transparent,
-                shadowElevation = if (isLight) 4.dp else 0.dp,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accentPalette.primary,
+                    contentColor = accentPalette.onPrimary
+                ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .padding(top = 6.dp)
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("empty_go_to_chat_button")
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(accentPalette.primary, accentPalette.gradientEnd)
-                            )
-                        )
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.RocketLaunch,
-                            contentDescription = null,
-                            tint = accentPalette.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Open Chat",
-                            color = accentPalette.onPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                Text(
+                    text = "Go to Build",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

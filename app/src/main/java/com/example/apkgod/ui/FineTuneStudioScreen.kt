@@ -23,10 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -61,7 +60,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,11 +70,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.apkgod.data.FineTuneAdapterInfo
-import com.example.apkgod.data.FineTuneConfig
 import com.example.apkgod.data.FineTuneDatasetItem
 import com.example.apkgod.data.FineTuneProgress
 import com.example.apkgod.data.LocalModelInfo
 import com.example.apkgod.ui.theme.LocalAppAccentPalette
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -93,8 +97,7 @@ fun FineTuneStudioCard(
     onAddDatasetItem: (String, String) -> Unit,
     onRemoveDatasetItem: (String) -> Unit,
     onResetDataset: () -> Unit,
-    onStartTraining: (String, FineTuneConfig) -> Unit,
-    onCancelTraining: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
     onRefreshAdapters: () -> Unit = {},
     onLoadAdapter: (FineTuneAdapterInfo) -> Unit = {},
     onClearActiveAdapter: () -> Unit = {},
@@ -103,6 +106,8 @@ fun FineTuneStudioCard(
     cardBorder: BorderStroke?
 ) {
     val accentPalette = LocalAppAccentPalette.current
+    val clipboardManager = LocalClipboardManager.current
+    val prettyJson = remember { Json { prettyPrint = true } }
     var selectedPath by remember(loadedModelPath, localModels) {
         mutableStateOf(loadedModelPath ?: localModels.firstOrNull()?.file?.absolutePath.orEmpty())
     }
@@ -176,7 +181,7 @@ fun FineTuneStudioCard(
                     modifier = Modifier.fillMaxWidth().testTag("finetune_gpu_notice")
                 ) {
                     Text(
-                        text = "Honesty notice: On-device LoRA/QLoRA weight training is not supported on mobile CPUs (fake simulation has been removed). Manage datasets & saved adapter metadata here, and run real training on a GPU with Unsloth or PEFT.",
+                        text = "On-device LoRA/QLoRA gradient training requires a GPU backend. Curate your dataset and hyperparameters here, copy them as JSONL / JSON for Unsloth or PEFT, and manage saved adapter metadata below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(10.dp)
@@ -387,38 +392,48 @@ fun FineTuneStudioCard(
                     }
                 }
 
-                if (progress.isTraining) {
-                    Button(
-                        onClick = onCancelTraining,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("finetune_cancel_btn")
-                    ) {
-                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Cancel Training")
-                    }
-                } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Button(
                         onClick = {
-                            if (selectedPath.isNotBlank()) {
-                                onStartTraining(
-                                    selectedPath,
-                                    FineTuneConfig(
-                                        rank = loraRank.toInt(),
-                                        alpha = loraAlpha,
-                                        epochs = epochs.toInt(),
-                                        useQlora = useQlora
-                                    )
-                                )
+                            val jsonl = dataset.joinToString("\n") { item ->
+                                buildJsonObject {
+                                    put("instruction", item.prompt)
+                                    put("output", item.response)
+                                }.toString()
                             }
+                            clipboardManager.setText(AnnotatedString(jsonl))
+                            onShowMessage("Copied ${dataset.size} dataset pairs as JSONL")
                         },
-                        enabled = selectedPath.isNotBlank() && dataset.isNotEmpty(),
+                        enabled = dataset.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = accentPalette.primary, contentColor = accentPalette.onPrimary),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("finetune_start_btn")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finetune_copy_jsonl_btn")
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Start LoRA Adaptation")
+                        Text("Copy JSONL", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val modelName = if (selectedPath.isNotBlank()) File(selectedPath).name else "unselected"
+                            val configJson = buildJsonObject {
+                                put("base_model", modelName)
+                                put("method", if (useQlora) "qlora_4bit" else "lora")
+                                put("lora_r", loraRank.toInt())
+                                put("lora_alpha", loraAlpha.toInt())
+                                put("epochs", epochs.toInt())
+                                put("dataset_examples", dataset.size)
+                            }
+                            clipboardManager.setText(AnnotatedString(prettyJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), configJson)))
+                            onShowMessage("Copied LoRA training config (JSON)")
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finetune_copy_config_btn")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy Config", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.5.sp)
                     }
                 }
             }

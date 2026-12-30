@@ -383,7 +383,7 @@ class CodeSyntaxHighlighterTest {
         val defaults = com.example.apkgod.data.AiSettings()
         assertEquals(0.7f, defaults.temperature)
         assertEquals(8192, defaults.maxTokens)
-        assertEquals(com.example.apkgod.data.AccentColorOption.AMBER, defaults.accentColor)
+        assertEquals(com.example.apkgod.data.AccentColorOption.SKY, defaults.accentColor)
         assertTrue(defaults.autoSaveEnabled)
         assertFalse(defaults.buildNotificationsEnabled)
 

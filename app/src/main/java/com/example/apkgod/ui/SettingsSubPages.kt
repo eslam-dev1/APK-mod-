@@ -78,7 +78,9 @@ import androidx.compose.animation.core.tween
 import com.example.apkgod.data.LocalAiConstants
 import com.example.apkgod.data.LocalInferenceTelemetry
 import com.example.apkgod.data.LocalModelCatalog
+import com.example.apkgod.data.DeviceMemoryProfile
 import com.example.apkgod.data.LocalModelInfo
+import com.example.apkgod.data.LowRamMode
 import com.example.apkgod.data.MemoryStatus
 import com.example.apkgod.data.ModelDiscoveryService
 import com.example.apkgod.data.ProviderType
@@ -125,8 +127,6 @@ internal fun AiModelsSettingsPage(
     onTopPChange: (Float) -> Unit,
     onSliderCommit: () -> Unit,
     onAutoTuneParameters: () -> Unit,
-    failoverSimulationMessage: String?,
-    onSimulateRateLimitFailover: () -> Unit,
     localModels: List<LocalModelInfo>,
     localModelPath: String,
     loadedModelName: String?,
@@ -135,6 +135,9 @@ internal fun AiModelsSettingsPage(
     onApplyPreset: (LlmPresetProfile) -> Unit,
     failoverPriorities: Map<ProviderType, List<String>>,
     onUpdatePriorities: (List<String>) -> Unit,
+    customSystemInstructions: String = "",
+    onCustomSystemInstructionsChange: (String) -> Unit = {},
+    onClearCustomSystemInstructions: () -> Unit = {},
     expandAdvancedSignal: Int = 0,
     cardShadow: Dp,
     cardBorder: BorderStroke
@@ -611,6 +614,63 @@ internal fun AiModelsSettingsPage(
             }
         }
 
+        // Dedicated Card: Persistent Custom AI Instructions (System Instructions)
+        SettingsSectionCard(
+            title = "AI Instructions",
+            cardShadow = cardShadow,
+            cardBorder = cardBorder,
+            icon = Icons.Default.Description
+        ) {
+            Text(
+                text = "Custom rules, design aesthetic, and coding guidelines appended to every build & edit.",
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedTextField(
+                value = customSystemInstructions,
+                onValueChange = { onCustomSystemInstructionsChange(it.take(4000)) },
+                label = { Text("System Instructions") },
+                placeholder = {
+                    Text(
+                        "e.g. Always use Material 3 expressive styling, mobile-first layout, and complete error handling...",
+                        fontSize = 12.5.sp
+                    )
+                },
+                minLines = 3,
+                maxLines = 7,
+                shape = RoundedCornerShape(14.dp),
+                colors = settingsFieldColors(accentPalette.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_ai_instructions_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${customSystemInstructions.trim().length} / 4000 chars",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (customSystemInstructions.isNotBlank()) {
+                    TextButton(
+                        onClick = onClearCustomSystemInstructions,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_clear_ai_instructions_btn")
+                    ) {
+                        Text("Clear", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
         // Collapsible Advanced Section: Sampling sliders, Manual model override, Inactive keys, Failover Simulator
         if (selectedProvider != ProviderType.LOCAL) {
             SettingsCollapsibleCard(
@@ -756,87 +816,6 @@ internal fun AiModelsSettingsPage(
                         isVaultUnlocked = isVaultUnlocked,
                         onRequestVaultUnlock = { showVaultAuthDialog = true }
                     )
-                }
-
-                // Rate Limit Failover Simulation
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = accentPalette.primary.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, accentPalette.primary.copy(alpha = 0.25f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("rate_limit_simulation_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = accentPalette.primary.copy(alpha = 0.18f),
-                                modifier = Modifier.testTag("simulation_mode_badge")
-                            ) {
-                                Text(
-                                    text = "SIMULATION",
-                                    color = accentPalette.primary,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
-                            }
-                            Text(
-                                text = "Rate Limit Failover Test",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            )
-                        }
-
-                        Text(
-                            text = "Simulates HTTP 429 quota exhaustion on '$modelName' to verify automatic failover.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp
-                        )
-
-                        OutlinedButton(
-                            onClick = onSimulateRateLimitFailover,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("simulate_rate_limit_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Bolt,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = accentPalette.primary
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Simulate Rate Limit Failover",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        if (!failoverSimulationMessage.isNullOrBlank()) {
-                            Text(
-                                text = failoverSimulationMessage,
-                                color = accentPalette.primary,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.testTag("simulation_result_text")
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1068,8 +1047,12 @@ internal fun AppearanceSettingsPage(
 internal fun BuildStorageSettingsPage(
     autoSaveEnabled: Boolean,
     onAutoSaveChange: (Boolean) -> Unit,
+    autoApplyAiChanges: Boolean,
+    onAutoApplyAiChangesChange: (Boolean) -> Unit,
     buildNotificationsEnabled: Boolean,
     onBuildNotificationsChange: (Boolean) -> Unit,
+    lowRamMode: LowRamMode,
+    onLowRamModeChange: (LowRamMode) -> Unit,
     localBuildServerUrl: String,
     onLocalBuildServerUrlChange: (String) -> Unit,
     onImportZipClick: () -> Unit,
@@ -1118,12 +1101,70 @@ internal fun BuildStorageSettingsPage(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
             SettingsToggleRow(
+                title = "Auto-Apply AI Code",
+                subtitle = "Apply AI updates immediately with instant checkpoints instead of pausing on diff modal",
+                checked = autoApplyAiChanges,
+                onCheckedChange = onAutoApplyAiChangesChange,
+                testTag = "auto_apply_ai_switch"
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+            SettingsToggleRow(
                 title = "Build Notifications",
                 subtitle = "Notify when APK build finishes or fails",
                 checked = buildNotificationsEnabled,
                 onCheckedChange = onBuildNotificationsChange,
                 testTag = "build_notifications_switch"
             )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Low-RAM Mode",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                val effectiveLowRam = when (lowRamMode) {
+                    LowRamMode.AUTO -> DeviceMemoryProfile.detectedLowRamDevice
+                    LowRamMode.ON -> true
+                    LowRamMode.OFF -> false
+                }
+                Text(
+                    text = if (effectiveLowRam) {
+                        "Active: tighter caches, ${DeviceMemoryProfile.buildLogCap(true)} log lines, ${DeviceMemoryProfile.editorUndoLimit(true)} undo steps."
+                    } else {
+                        "Standard: full syntax highlight window, ${DeviceMemoryProfile.buildLogCap(false)} log lines, ${DeviceMemoryProfile.editorUndoLimit(false)} undo steps."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LowRamMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = lowRamMode == mode,
+                            onClick = { onLowRamModeChange(mode) },
+                            label = {
+                                Text(
+                                    text = if (mode == LowRamMode.AUTO) {
+                                        "Auto (${if (DeviceMemoryProfile.detectedLowRamDevice) "Low" else "Std"})"
+                                    } else {
+                                        mode.displayName
+                                    }
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("low_ram_mode_chip_${mode.id}")
+                        )
+                    }
+                }
+            }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 

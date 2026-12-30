@@ -462,6 +462,7 @@ object LivePreviewBridge {
 
     fun injectDiagnostics(rawHtml: String): String {
         if (rawHtml.isBlank()) return rawHtml
+        if (rawHtml.contains("__apkgod_preview_bridge")) return rawHtml
         return runCatching {
             val bridgeScript = """
             <script id="__apkgod_preview_bridge">

@@ -63,14 +63,14 @@ enum class AccentColorOption(
     val softBoxDarkHex: Long,
     val darkTextOnPrimary: Boolean
 ) {
-    AMBER("amber", "Amber", 0xFFFFA726, 0xFFFFB74D, 0xFFFFE0B2, 0xFF33240E, true),
+    SKY("sky", "Sky", 0xFF0EA5E9, 0xFF38BDF8, 0xFFE0F2FE, 0xFF0C2A3E, true),
     BLUE("blue", "Blue", 0xFF3B82F6, 0xFF60A5FA, 0xFFDBEAFE, 0xFF162544, false),
     GREEN("green", "Green", 0xFF10B981, 0xFF34D399, 0xFFD1FAE5, 0xFF0E2B22, true),
     PURPLE("purple", "Purple", 0xFF8B5CF6, 0xFFA78BFA, 0xFFEDE9FE, 0xFF251A42, false);
 
     companion object {
         fun fromId(id: String?): AccentColorOption =
-            entries.firstOrNull { it.id == id } ?: AMBER
+            entries.firstOrNull { it.id == id } ?: SKY
     }
 }
 
@@ -99,15 +99,18 @@ data class AiSettings(
     val maxTokens: Int = 8192,
     val topP: Float = 0.95f,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
-    val accentColor: AccentColorOption = AccentColorOption.AMBER,
+    val accentColor: AccentColorOption = AccentColorOption.SKY,
     val editorTheme: EditorTheme = EditorTheme.AUTO,
     val autoSaveEnabled: Boolean = true,
+    val autoApplyAiChanges: Boolean = true,
     val buildNotificationsEnabled: Boolean = false,
+    val lowRamMode: LowRamMode = LowRamMode.AUTO,
     val localBuildServerUrl: String = "",
     val localModelPath: String = "",
     val projectTargetType: ProjectTargetType = ProjectTargetType.WEB_APP,
     val failoverPriorities: Map<ProviderType, List<String>> = emptyMap(),
-    val backupApiKeys: Map<ProviderType, List<String>> = emptyMap()
+    val backupApiKeys: Map<ProviderType, List<String>> = emptyMap(),
+    val customSystemInstructions: String = ""
 ) {
     fun primaryKeyFor(provider: ProviderType): String = when (provider) {
         ProviderType.GEMINI -> geminiApiKey.trim()
@@ -201,34 +204,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun getSettings(): AiSettings = settingsFlow.first()
 
-    val favoritePromptTemplateIdsFlow: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
-        PromptTemplateStateCodec.decodeFavoriteIds(prefs[KEY_FAVORITE_PROMPT_TEMPLATES])
-    }
-
-    val customPromptTemplatesFlow: Flow<List<PromptTemplate>> = context.settingsDataStore.data.map { prefs ->
-        PromptTemplateStateCodec.decodeCustomTemplates(prefs[KEY_CUSTOM_PROMPT_TEMPLATES])
-    }
-
-    suspend fun saveFavoritePromptTemplateIds(ids: Set<String>) {
-        context.settingsDataStore.edit { prefs ->
-            if (ids.isEmpty()) {
-                prefs.remove(KEY_FAVORITE_PROMPT_TEMPLATES)
-            } else {
-                prefs[KEY_FAVORITE_PROMPT_TEMPLATES] = PromptTemplateStateCodec.encodeFavoriteIds(ids)
-            }
-        }
-    }
-
-    suspend fun saveCustomPromptTemplates(templates: List<PromptTemplate>) {
-        context.settingsDataStore.edit { prefs ->
-            if (templates.isEmpty()) {
-                prefs.remove(KEY_CUSTOM_PROMPT_TEMPLATES)
-            } else {
-                prefs[KEY_CUSTOM_PROMPT_TEMPLATES] = PromptTemplateStateCodec.encodeCustomTemplates(templates)
-            }
-        }
-    }
-
     fun loadInitialDefaults(): AiSettings {
         val provider = ProviderType.GEMINI
         return AiSettings(
@@ -243,13 +218,16 @@ class SettingsRepository(private val context: Context) {
             maxTokens = 8192,
             topP = 0.95f,
             themeMode = AppThemeMode.DARK,
-            accentColor = AccentColorOption.AMBER,
+            accentColor = AccentColorOption.SKY,
             editorTheme = EditorTheme.AUTO,
             autoSaveEnabled = true,
+            autoApplyAiChanges = true,
             buildNotificationsEnabled = false,
+            lowRamMode = LowRamMode.AUTO,
             localBuildServerUrl = "",
             localModelPath = "",
-            projectTargetType = ProjectTargetType.WEB_APP
+            projectTargetType = ProjectTargetType.WEB_APP,
+            customSystemInstructions = ""
         )
     }
 
@@ -283,7 +261,9 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_ACCENT_COLOR] = settings.accentColor.id
             prefs[KEY_EDITOR_THEME] = settings.editorTheme.id
             prefs[KEY_AUTO_SAVE_ENABLED] = settings.autoSaveEnabled
+            prefs[KEY_AUTO_APPLY_AI_CHANGES] = settings.autoApplyAiChanges
             prefs[KEY_BUILD_NOTIFICATIONS_ENABLED] = settings.buildNotificationsEnabled
+            prefs[KEY_LOW_RAM_MODE] = settings.lowRamMode.id
             prefs[KEY_LOCAL_BUILD_SERVER_URL] = settings.localBuildServerUrl.trim()
             prefs[KEY_PROJECT_TARGET_TYPE] = settings.projectTargetType.id
             val trimmedPath = settings.localModelPath.trim()
@@ -312,6 +292,12 @@ class SettingsRepository(private val context: Context) {
                 prefs.remove(KEY_BACKUP_API_KEYS)
             } else {
                 prefs[KEY_BACKUP_API_KEYS] = cleanedBackups
+            }
+            val cleanInstructions = settings.customSystemInstructions.trim().take(4000)
+            if (cleanInstructions.isEmpty()) {
+                prefs.remove(KEY_CUSTOM_SYSTEM_INSTRUCTIONS)
+            } else {
+                prefs[KEY_CUSTOM_SYSTEM_INSTRUCTIONS] = cleanInstructions
             }
         }
     }
@@ -345,9 +331,21 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveAutoApplyAiChanges(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_AUTO_APPLY_AI_CHANGES] = enabled
+        }
+    }
+
     suspend fun saveBuildNotificationsEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[KEY_BUILD_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun saveLowRamMode(mode: LowRamMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_LOW_RAM_MODE] = mode.id
         }
     }
 
@@ -360,6 +358,17 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveProjectTargetType(targetType: ProjectTargetType) {
         context.settingsDataStore.edit { prefs ->
             prefs[KEY_PROJECT_TARGET_TYPE] = targetType.id
+        }
+    }
+
+    suspend fun saveCustomSystemInstructions(instructions: String) {
+        context.settingsDataStore.edit { prefs ->
+            val clean = instructions.trim().take(4000)
+            if (clean.isEmpty()) {
+                prefs.remove(KEY_CUSTOM_SYSTEM_INSTRUCTIONS)
+            } else {
+                prefs[KEY_CUSTOM_SYSTEM_INSTRUCTIONS] = clean
+            }
         }
     }
 
@@ -432,12 +441,15 @@ class SettingsRepository(private val context: Context) {
             accentColor = AccentColorOption.fromId(prefs[KEY_ACCENT_COLOR]),
             editorTheme = EditorTheme.fromId(prefs[KEY_EDITOR_THEME]),
             autoSaveEnabled = prefs[KEY_AUTO_SAVE_ENABLED] ?: true,
+            autoApplyAiChanges = prefs[KEY_AUTO_APPLY_AI_CHANGES] ?: true,
             buildNotificationsEnabled = prefs[KEY_BUILD_NOTIFICATIONS_ENABLED] ?: false,
+            lowRamMode = LowRamMode.fromId(prefs[KEY_LOW_RAM_MODE]),
             localBuildServerUrl = prefs[KEY_LOCAL_BUILD_SERVER_URL].orEmpty(),
             localModelPath = prefs[KEY_LOCAL_MODEL_PATH].orEmpty(),
             projectTargetType = ProjectTargetType.fromId(prefs[KEY_PROJECT_TARGET_TYPE]),
             failoverPriorities = decodeFailoverPriorities(prefs[KEY_FAILOVER_PRIORITIES]),
-            backupApiKeys = decodeBackupApiKeys(prefs[KEY_BACKUP_API_KEYS])
+            backupApiKeys = decodeBackupApiKeys(prefs[KEY_BACKUP_API_KEYS]),
+            customSystemInstructions = prefs[KEY_CUSTOM_SYSTEM_INSTRUCTIONS].orEmpty()
         )
     }
 
@@ -519,15 +531,16 @@ class SettingsRepository(private val context: Context) {
         private val KEY_ACCENT_COLOR = stringPreferencesKey("accent_color")
         private val KEY_EDITOR_THEME = stringPreferencesKey("editor_theme")
         private val KEY_AUTO_SAVE_ENABLED = booleanPreferencesKey("auto_save_enabled")
+        private val KEY_AUTO_APPLY_AI_CHANGES = booleanPreferencesKey("auto_apply_ai_changes")
         private val KEY_BUILD_NOTIFICATIONS_ENABLED = booleanPreferencesKey("build_notifications_enabled")
+        private val KEY_LOW_RAM_MODE = stringPreferencesKey("low_ram_mode")
         private val KEY_LOCAL_BUILD_SERVER_URL = stringPreferencesKey("local_build_server_url")
         private val KEY_LOCAL_MODEL_PATH = stringPreferencesKey("local_model_path")
         private val KEY_PROJECT_TARGET_TYPE = stringPreferencesKey("project_target_type")
         private val KEY_FAILOVER_PRIORITIES = stringPreferencesKey("failover_priorities_json")
         private val KEY_BACKUP_API_KEYS = stringPreferencesKey("backup_api_keys_json")
         private val KEY_API_USAGE_JSON = stringPreferencesKey("api_usage_monitor_json")
-        private val KEY_FAVORITE_PROMPT_TEMPLATES = stringPreferencesKey("favorite_prompt_templates_json")
-        private val KEY_CUSTOM_PROMPT_TEMPLATES = stringPreferencesKey("custom_prompt_templates_json")
         private val KEY_SIGNING_PROGUARD_JSON = stringPreferencesKey("signing_proguard_config_json")
+        private val KEY_CUSTOM_SYSTEM_INSTRUCTIONS = stringPreferencesKey("custom_system_instructions")
     }
 }

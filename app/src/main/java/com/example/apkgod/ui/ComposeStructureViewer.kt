@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Visibility
@@ -48,7 +52,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +81,7 @@ internal fun ComposeStructureResultCard(
     providerName: String,
     durationSeconds: Int,
     appliedToWorkspace: Boolean,
+    editorColorScheme: EditorColorScheme,
     onSelectFile: (String) -> Unit,
     onApplyToWorkspace: () -> Unit,
     onOpenSelectedFileInCode: () -> Unit,
@@ -358,7 +366,7 @@ internal fun ComposeStructureResultCard(
                     if (activeFile != null) {
                         CodePreviewPane(
                             file = activeFile,
-                            isDark = !isLightMode,
+                            editorColorScheme = editorColorScheme,
                             cardBorder = cardBorder,
                             onCopyFile = {
                                 copyToClipboard(context, activeFile.fileName, activeFile.content)
@@ -389,7 +397,7 @@ internal fun ComposeStructureResultCard(
                     if (activeFile != null) {
                         CodePreviewPane(
                             file = activeFile,
-                            isDark = !isLightMode,
+                            editorColorScheme = editorColorScheme,
                             cardBorder = cardBorder,
                             onCopyFile = {
                                 copyToClipboard(context, activeFile.fileName, activeFile.content)
@@ -620,23 +628,36 @@ private fun TreeNodesList(
 @Composable
 private fun CodePreviewPane(
     file: GeneratedComposeFile,
-    isDark: Boolean,
+    editorColorScheme: EditorColorScheme,
     cardBorder: BorderStroke,
     onCopyFile: () -> Unit,
     onOpenInEditor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val highlighted = remember(file.path, file.content, isDark) {
+    var showLineNumbers by remember { mutableStateOf(true) }
+    val actualLineCount = remember(file.content) {
+        if (file.content.isEmpty()) 1 else file.content.lines().size.coerceAtLeast(1)
+    }
+    val highlighted = remember(file.path, file.content, editorColorScheme) {
         CodeSyntaxHighlighter.highlight(
             raw = file.content,
             filePath = file.path,
-            isDark = isDark
+            isDark = editorColorScheme.isDark,
+            palette = editorColorScheme.syntaxPalette
         )
     }
-    val lineNumbers = remember(file.lineCount) {
-        (1..file.lineCount.coerceAtLeast(1)).joinToString("\n")
+    val lineNumbers = remember(actualLineCount) {
+        (1..actualLineCount).joinToString("\n")
     }
-    val codeBg = if (isDark) Color(0xFF0B0E14) else Color(0xFFF6F6F3)
+    val gutterMinWidth = remember(actualLineCount) {
+        val digits = actualLineCount.toString().length.coerceAtLeast(2)
+        (digits * 8 + 16).dp
+    }
+    val extColor = extensionAccentColor(file.extension, LocalAppAccentPalette.current.primary)
+    val languageLabel = remember(file.extension) {
+        formatLanguageLabel(file.extension)
+    }
+    val codeScrollState = rememberScrollState()
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -645,17 +666,18 @@ private fun CodePreviewPane(
         modifier = modifier.testTag("compose_gen_code_viewer")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // File Header Toolbar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Description,
                     contentDescription = null,
-                    tint = extensionAccentColor(file.extension, LocalAppAccentPalette.current.primary),
+                    tint = extColor,
                     modifier = Modifier.size(18.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -669,10 +691,26 @@ private fun CodePreviewPane(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${file.role} · ${file.lineCount} lines",
+                        text = "$languageLabel · ${file.role} · $actualLineCount lines",
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = { showLineNumbers = !showLineNumbers },
+                    modifier = Modifier.testTag("compose_gen_toggle_line_numbers_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FormatListNumbered,
+                        contentDescription = if (showLineNumbers) "Hide line numbers" else "Show line numbers",
+                        tint = if (showLineNumbers) {
+                            LocalAppAccentPalette.current.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        },
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
@@ -698,32 +736,108 @@ private fun CodePreviewPane(
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
-            Box(
+
+            HorizontalDivider(color = editorColorScheme.gutterDivider)
+
+            // Pinned Line-Number Gutter + Selectable Syntax-Highlighted Code Canvas
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(codeBg)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(12.dp)
+                    .height(IntrinsicSize.Min)
+                    .background(editorColorScheme.editorBackground)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = lineNumbers,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                    )
-                    Text(
-                        text = highlighted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
+                if (showLineNumbers) {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = gutterMinWidth)
+                            .fillMaxHeight()
+                            .background(editorColorScheme.gutterBackground)
+                            .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)
+                            .testTag("compose_gen_line_number_gutter"),
+                        contentAlignment = Alignment.TopEnd
+                    ) {
+                        Text(
+                            text = lineNumbers,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 19.sp,
+                            color = editorColorScheme.gutterText,
+                            textAlign = TextAlign.End,
+                            softWrap = false
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(editorColorScheme.gutterDivider)
                     )
                 }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(codeScrollState)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = highlighted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 19.sp,
+                            color = editorColorScheme.editorText,
+                            softWrap = false,
+                            modifier = Modifier.testTag("compose_gen_highlighted_code")
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = editorColorScheme.gutterDivider)
+
+            // Compact Developer Status Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(editorColorScheme.gutterBackground)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "$languageLabel · UTF-8",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = editorColorScheme.gutterText,
+                    maxLines = 1
+                )
+                Text(
+                    text = "${editorColorScheme.theme.displayName} · $actualLineCount ln",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = editorColorScheme.gutterText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
+}
+
+private fun formatLanguageLabel(ext: String): String = when (ext.lowercase()) {
+    "kt" -> "KOTLIN"
+    "kts" -> "GRADLE KTS"
+    "gradle" -> "GRADLE"
+    "java" -> "JAVA"
+    "xml" -> "XML"
+    "json" -> "JSON"
+    "toml" -> "TOML"
+    "properties" -> "PROPERTIES"
+    "md" -> "MARKDOWN"
+    "pro" -> "PROGUARD"
+    else -> ext.uppercase().ifBlank { "TEXT" }
 }
 
 private fun extensionAccentColor(ext: String, fallback: Color): Color = when (ext.lowercase()) {

@@ -141,7 +141,7 @@ fun FailoverBanner(
                                     color = accentPalette.primary.copy(alpha = 0.22f)
                                 ) {
                                     Text(
-                                        text = if (event.isSimulation) "SIMULATED FAILOVER" else "AUTO FAILOVER",
+                                        text = "AUTO FAILOVER",
                                         color = accentPalette.primary,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold,

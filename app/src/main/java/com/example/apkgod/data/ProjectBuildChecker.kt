@@ -55,8 +55,8 @@ object ProjectBuildChecker {
                     id = "empty_workspace",
                     severity = BuildCheckSeverity.ERROR,
                     title = "Workspace is empty",
-                    detail = "Add files or load the starter template before building an APK.",
-                    quickFix = BuildQuickFix("Load Web Starter") { SampleProjects.buildNotepadWebProject() }
+                    detail = "Generate an app in Build or import a project before building an APK.",
+                    quickFix = null
                 )
             )
             return BuildReadinessReport(isNativeAndroid = false, issues = issues)
