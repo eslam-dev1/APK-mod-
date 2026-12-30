@@ -120,24 +120,39 @@ jobs:
           fi
 
       - name: Upload Debug APK artifact
+        id: upload_debug_apk
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 1
 
       - name: Upload Release APK artifact
+        id: upload_release_apk
         if: steps.release_build.outputs.built == 'true'
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: app-release-apk
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
+          retention-days: 1
 
       - name: Upload Unit Test results
+        id: upload_test_results
         if: always()
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: unit-test-results
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Report artifact upload failures
+        if: always() && (steps.upload_debug_apk.outcome == 'failure' || steps.upload_release_apk.outcome == 'failure' || steps.upload_test_results.outcome == 'failure')
+        run: |
+          echo "::warning::One or more artifact uploads failed. See the upload step logs; GitHub Actions storage quota limits may prevent artifact downloads."
+          echo "One or more artifacts could not be uploaded. See the workflow log for details." >> "$GITHUB_STEP_SUMMARY"
