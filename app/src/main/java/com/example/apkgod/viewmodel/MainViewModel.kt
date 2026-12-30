@@ -34,6 +34,7 @@ import com.example.apkgod.data.CloudSession
 import com.example.apkgod.data.CodeAutocompleteEngine
 import com.example.apkgod.data.CodeDiagnostic
 import com.example.apkgod.data.CodeDiagnosticsEngine
+import com.example.apkgod.data.ProjectFileLoader
 import com.example.apkgod.data.CodeSuggestion
 import com.example.apkgod.data.CompilationPhase
 import com.example.apkgod.data.CompilationStatus
@@ -956,6 +957,8 @@ class MainViewModel(
 
     private val consoleLogIdCounter = AtomicLong(0L)
     private var previewDebounceJob: Job? = null
+    private var projectAnalysisJob: Job? = null
+    private val persistedFileCache = mutableMapOf<Long, Map<String, String>>()
     private var diagnosticsDebounceJob: Job? = null
     private var filePersistJob: Job? = null
     private var apkBuildJob: Job? = null
@@ -3477,13 +3480,18 @@ class MainViewModel(
                 dir.mkdirs()
             }
 
+            // Only files whose content actually changed are written back. Rewriting the
+            // whole project on every edit made large projects crawl.
+            val previous = persistedFileCache[sessionId].orEmpty()
             files.forEach { (rawPath, content) ->
                 val relPath = rawPath.trimStart('/').replace('\\', '/').ifBlank { "index.html" }
+                if (previous[relPath] === content) return@forEach
                 val target = File(dir, relPath).canonicalFile
                 if (!target.path.startsWith(baseCanonical.path + File.separator)) return@forEach
                 target.parentFile?.mkdirs()
                 target.writeText(content)
             }
+            persistedFileCache[sessionId] = files
         }
     }
 
@@ -3492,23 +3500,17 @@ class MainViewModel(
             runCatching {
                 val dir = sessionProjectDir(sessionId)
                 if (!dir.exists() || !dir.isDirectory) return@runCatching null
-                val files = dir.walkTopDown().filter { it.isFile }.toList()
-                if (files.isEmpty()) return@runCatching null
-                linkedMapOf<String, String>().apply {
-                    files.sortedBy {
-                        val rel = it.relativeTo(dir).invariantSeparatorsPath
-                        when (rel) {
-                            "MainActivity.kt", "app/src/main/java/com/apkgod/nativeapp/MainActivity.kt" -> 0
-                            "index.html" -> 1
-                            "build.gradle", "build.gradle.kts" -> 2
-                            "style.css" -> 3
-                            "script.js" -> 4
-                            else -> 5
-                        }
-                    }.forEach { file ->
-                        put(file.relativeTo(dir).invariantSeparatorsPath, file.readText())
-                    }
+                // Bounded read: skips build output and binaries and stops at the memory caps,
+                // so opening a very large project can no longer exhaust the heap.
+                val result = ProjectFileLoader.load(dir)
+                if (result.files.isEmpty()) return@runCatching null
+                if (result.truncated || result.skippedFiles > 0) {
+                    val note = "Loaded ${result.files.size} files (${result.loadedBytes / 1024} KB). " +
+                        "Skipped ${result.skippedFiles} large or binary files " +
+                        "(${result.skippedBytes / (1024 * 1024)} MB) to keep the editor stable."
+                    _toastEvents.tryEmit(note)
                 }
+                result.files
             }.getOrNull()
         }
 
@@ -3533,6 +3535,33 @@ class MainViewModel(
         syncSessionMetadataAndFilesToCloud(newId, emptyMap(), explicitTitle = "New Chat")
         syncMessageToCloud(newId, welcomeMsgId, "assistant", welcomeContent)
         return newId
+    }
+
+    /**
+     * Analyzing every file and bundling the preview are both proportional to the
+     * size of the whole project, so they must never run on the main thread.
+     * They are debounced and executed on Dispatchers.Default instead.
+     */
+    private fun scheduleProjectAnalysis(files: Map<String, String>) {
+        projectAnalysisJob?.cancel()
+        projectAnalysisJob = viewModelScope.launch {
+            delay(200L)
+            val snapshot = files
+            val startedNs = System.nanoTime()
+            val analyzed = withContext(Dispatchers.Default) {
+                runCatching { CodeDiagnosticsEngine.analyzeProject(snapshot) }.getOrElse { emptyList() }
+            }
+            lastCompileDurationMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+            _staticDiagnostics.value = analyzed
+            _runtimeDiagnostics.value = emptyList()
+            refreshCompilationSnapshot()
+            val html = withContext(Dispatchers.Default) {
+                runCatching { combineProjectFiles(snapshot) }.getOrElse { "" }
+            }
+            if (_projectFiles.value === snapshot) {
+                _previewHtml.value = html
+            }
+        }
     }
 
     private fun applyProjectFiles(files: Map<String, String>, persist: Boolean = true) {
@@ -3560,8 +3589,7 @@ class MainViewModel(
             if (currentPreviewEntry != null && !files.containsKey(currentPreviewEntry)) {
                 _selectedPreviewHtmlPath.value = null
             }
-            runStaticDiagnosticsSync(files, clearRuntime = true)
-            _previewHtml.value = combineProjectFiles(files)
+            scheduleProjectAnalysis(files)
         }
         if (persist) {
             val sid = _currentSessionId.value
