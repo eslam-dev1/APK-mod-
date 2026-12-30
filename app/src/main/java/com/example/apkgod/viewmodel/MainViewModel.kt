@@ -3414,7 +3414,12 @@ class MainViewModel(
             }
 
             val loadedSettings = settingsRepository.getSettings()
-            val safeModel = resolveFreeModel(loadedSettings.selectedProvider, loadedSettings.modelName)
+            val safeModel = if (loadedSettings.autoSelectModel) {
+                resolveFreeModel(loadedSettings.selectedProvider, loadedSettings.modelName)
+            } else {
+                loadedSettings.modelName.removePrefix("models/").trim()
+                    .ifBlank { loadedSettings.selectedProvider.defaultModel }
+            }
             val normalizedSettings = if (safeModel != loadedSettings.modelName) {
                 loadedSettings.copy(modelName = safeModel).also {
                     settingsRepository.saveSettings(it)

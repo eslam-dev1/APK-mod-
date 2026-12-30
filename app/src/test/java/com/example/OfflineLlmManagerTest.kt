@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import com.example.apkgod.data.LocalAiConstants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -188,7 +189,7 @@ class OfflineLlmManagerTest {
             topP = 1.5f,
             topK = 500
         ).normalized(maxCores = 8)
-        assertEquals(8192, high.contextSize)
+        assertEquals(LocalAiConstants.MAX_CONTEXT_SIZE, high.contextSize)
         assertEquals(8, high.threads)
         assertEquals(1f, high.temperature, 0.0001f)
         assertEquals(1f, high.topP, 0.0001f)

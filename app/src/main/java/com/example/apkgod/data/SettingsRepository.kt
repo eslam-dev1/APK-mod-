@@ -192,6 +192,40 @@ object ApiKeyPool {
     }
 }
 
+/**
+ * Model that should be written to disk. A manually picked model is kept as-is so it
+ * survives a restart; only auto-selected models are re-validated against the
+ * free-model list.
+ */
+internal fun modelForPersistence(
+    provider: ProviderType,
+    modelName: String,
+    autoSelectModel: Boolean
+): String {
+    val clean = modelName.removePrefix("models/").trim()
+    return when {
+        clean.isBlank() -> provider.defaultModel
+        !autoSelectModel -> clean
+        !ModelDiscoveryService.isFreeModel(provider, clean) -> provider.defaultModel
+        else -> clean
+    }
+}
+
+/** Model restored at startup from the persisted value and the persisted auto-select flag. */
+internal fun modelForRestore(
+    provider: ProviderType,
+    savedModel: String?,
+    autoSelectModel: Boolean
+): String {
+    val clean = savedModel.orEmpty().removePrefix("models/").trim()
+    return when {
+        clean.isBlank() -> provider.defaultModel
+        !autoSelectModel -> clean
+        !ModelDiscoveryService.isFreeModel(provider, clean) -> provider.defaultModel
+        else -> clean
+    }
+}
+
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "apkgod_settings"
 )
@@ -244,15 +278,12 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_GROQ_API_KEY] = settings.groqApiKey.trim()
             prefs[KEY_OPENROUTER_API_KEY] = settings.openRouterApiKey.trim()
             prefs[KEY_OPENAI_API_KEY] = settings.openAiApiKey.trim()
-            val cleanModel = settings.modelName.removePrefix("models/").trim()
-            val enforcedModel = if (cleanModel.isBlank() ||
-                !ModelDiscoveryService.isFreeModel(settings.selectedProvider, cleanModel)
-            ) {
-                settings.selectedProvider.defaultModel
-            } else {
-                cleanModel
-            }
-            prefs[KEY_MODEL_NAME] = enforcedModel
+            prefs[KEY_SELECTED_PROVIDER] = settings.selectedProvider.id
+            prefs[KEY_MODEL_NAME] = modelForPersistence(
+                provider = settings.selectedProvider,
+                modelName = settings.modelName,
+                autoSelectModel = settings.autoSelectModel
+            )
             prefs[KEY_AUTO_SELECT_MODEL] = settings.autoSelectModel
             prefs[KEY_TEMPERATURE] = settings.temperature.coerceIn(0f, 1f)
             prefs[KEY_MAX_TOKENS] = settings.maxTokens.coerceIn(1024, 16384)
@@ -409,14 +440,12 @@ class SettingsRepository(private val context: Context) {
 
     private fun mapPreferences(prefs: Preferences): AiSettings {
         val provider = ProviderType.fromId(prefs[KEY_SELECTED_PROVIDER] ?: ProviderType.GEMINI.id)
-        val rawSavedModel = prefs[KEY_MODEL_NAME].orEmpty().removePrefix("models/").trim()
-        val savedModel = if (rawSavedModel.isBlank() ||
-            !ModelDiscoveryService.isFreeModel(provider, rawSavedModel)
-        ) {
-            provider.defaultModel
-        } else {
-            rawSavedModel
-        }
+        val savedAutoSelect = prefs[KEY_AUTO_SELECT_MODEL] ?: true
+        val savedModel = modelForRestore(
+            provider = provider,
+            savedModel = prefs[KEY_MODEL_NAME],
+            autoSelectModel = savedAutoSelect
+        )
         val savedGeminiKey = prefs[KEY_GEMINI_API_KEY].orEmpty()
             .ifBlank { defaultBuildConfigKey(BuildConfig.GEMINI_API_KEY, "MY_GEMINI_API_KEY") }
         val savedGroqKey = prefs[KEY_GROQ_API_KEY].orEmpty()
@@ -433,7 +462,7 @@ class SettingsRepository(private val context: Context) {
             openRouterApiKey = savedOpenRouterKey,
             openAiApiKey = savedOpenAiKey,
             modelName = savedModel.ifBlank { provider.defaultModel },
-            autoSelectModel = prefs[KEY_AUTO_SELECT_MODEL] ?: true,
+            autoSelectModel = savedAutoSelect,
             temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0f, 1f),
             maxTokens = (prefs[KEY_MAX_TOKENS] ?: 8192).coerceIn(1024, 16384),
             topP = (prefs[KEY_TOP_P] ?: 0.95f).coerceIn(0f, 1f),

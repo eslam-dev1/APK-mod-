@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.apkgod.data.LocalAiConstants
 import com.example.apkgod.data.CatalogModelAssessment
 import com.example.apkgod.data.DeviceCapabilityProfile
 import com.example.apkgod.data.DeviceMemoryProfile
@@ -2129,7 +2130,7 @@ private fun RuntimeConfigCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(1024, 2048, 4096, 8192).forEach { ctx ->
+                LocalAiConstants.CONTEXT_SIZE_OPTIONS.forEach { ctx ->
                     FilterChip(
                         selected = config.contextSize == ctx,
                         onClick = { onUpdateConfig(config.copy(contextSize = ctx)) },
